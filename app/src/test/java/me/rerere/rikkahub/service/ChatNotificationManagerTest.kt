@@ -5,8 +5,13 @@ import kotlinx.coroutines.test.runTest
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.event.AppEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.uuid.Uuid
 
 class ChatNotificationManagerTest {
@@ -107,5 +112,60 @@ class ChatNotificationManagerTest {
         coordinator.onVoiceSessionConversationBound(token, conversation)
         testScheduler.runCurrent()
         assertEquals(emptyList<Int>(), cancelled)
+    }
+
+    @Test
+    fun concurrentHideAndConversationSwitchCannotRaceACompletionPresenceGuard() {
+        val coordinator = AssistantOverlayCoordinator()
+        val token = Any()
+        val nextToken = Any()
+        val conversation = Uuid.fromLongs(0, 4)
+        val nextConversation = Uuid.fromLongs(0, 5)
+        coordinator.onVoiceSessionShown(token, conversation)
+
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val switchStarted = CountDownLatch(1)
+        val switchFinished = CountDownLatch(1)
+        val completionSawCurrentPresence = AtomicBoolean(false)
+        val observedRevision = coordinator.notificationPresence.value.revision
+        val completion = thread(start = true) {
+            coordinator.withNotificationPresenceLock {
+                entered.countDown()
+                release.await()
+                val revision = coordinator.notificationPresence.value.revision
+                completionSawCurrentPresence.set(
+                    coordinator.currentPresenceFor(conversation, revision) != null,
+                )
+            }
+        }
+        assertTrue(entered.await(1, TimeUnit.SECONDS))
+
+        val switch = thread(start = true) {
+            switchStarted.countDown()
+            coordinator.onVoiceSessionHidden(token)
+            coordinator.onVoiceSessionShown(nextToken, nextConversation)
+            switchFinished.countDown()
+        }
+        assertTrue(switchStarted.await(1, TimeUnit.SECONDS))
+        assertFalse(switchFinished.await(100, TimeUnit.MILLISECONDS))
+
+        release.countDown()
+        completion.join(1_000)
+        switch.join(1_000)
+        assertTrue(completionSawCurrentPresence.get())
+        assertTrue(coordinator.currentPresenceFor(nextConversation) != null)
+        assertEquals(null, coordinator.currentPresenceFor(conversation))
+
+        var staleCompletionWasSilent = false
+        val owners = ChatNotificationOwners { }
+        owners.postCompletedGuarded(conversation) {
+            coordinator.withNotificationPresenceLock {
+                val stillCurrent = coordinator.currentPresenceFor(conversation, observedRevision) != null
+                staleCompletionWasSilent = stillCurrent
+                ChatNotificationOwners.CompletedPost(posted = true, silent = stillCurrent)
+            }
+        }
+        assertFalse(staleCompletionWasSilent)
     }
 }

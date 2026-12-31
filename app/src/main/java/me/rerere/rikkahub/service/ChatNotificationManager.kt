@@ -52,6 +52,8 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
     private var lastCompletedNotificationConversationId: Uuid? = null
     private var lastCompletedNotificationSilent = false
 
+    internal data class CompletedPost(val posted: Boolean, val silent: Boolean)
+
     fun postLiveUpdate(conversationId: Uuid, now: Long, post: () -> Boolean) {
         val lastSentAt = liveUpdateLastSentAt[conversationId]
         if (lastSentAt != null && now - lastSentAt < LIVE_UPDATE_NOTIFICATION_THROTTLE_MS) return
@@ -73,6 +75,15 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
         if (post()) {
             lastCompletedNotificationConversationId = conversationId
             lastCompletedNotificationSilent = silent
+        }
+    }
+
+    /** Record the final alert level selected while the presence guard was held. */
+    fun postCompletedGuarded(conversationId: Uuid, post: () -> CompletedPost) {
+        val result = post()
+        if (result.posted) {
+            lastCompletedNotificationConversationId = conversationId
+            lastCompletedNotificationSilent = result.silent
         }
     }
 
@@ -281,31 +292,36 @@ class ChatNotificationManager(
         val contentPreview = event.contentPreview ?: return
         if (isForeground.value) return
         if (!settingsStore.settingsFlow.value.displaySetting.enableNotificationOnMessageGeneration) return
-        val observedRevision = overlayCoordinator.notificationPresence.value.revision
-        val snapshot = overlayCoordinator.currentPresenceFor(event.conversationId, observedRevision)
-        val presence = snapshot?.toPolicyPresence() ?: NotificationPresence()
-        val sameConversation = snapshot?.conversationId == event.conversationId
-        val silence = if (snapshot != null) {
-            NotificationSilencePolicy(
-                kind = NotificationKind.COMPLETION,
-                presence = presence,
-                systemAudible = snapshot.systemAudible,
-                sameConversation = sameConversation,
-            )
-        } else {
-            NotificationSilence.NORMAL
+        // Capture the route revision at event handling time. Any hide, rebind, or visual/audible
+        // transition before delivery invalidates a quiet decision and falls back to normal.
+        val observedRevision = overlayCoordinator.withNotificationPresenceLock {
+            overlayCoordinator.notificationPresence.value.revision
         }
-        // Re-check the exact revision immediately before posting. If the overlay switched chats
-        // while this event was being handled, a quiet decision is no longer safe.
-        val currentSilence = if (silence == NotificationSilence.SILENT &&
-            overlayCoordinator.currentPresenceFor(event.conversationId, observedRevision) == null
-        ) {
-            NotificationSilence.NORMAL
-        } else {
-            silence
-        }
-        notifications.postCompleted(event.conversationId, silent = currentSilence == NotificationSilence.SILENT) {
-            sendGenerationDoneNotification(event.conversationId, event.senderName, contentPreview, currentSilence)
+        notifications.postCompletedGuarded(event.conversationId) {
+            // Presence mutation and notification delivery share one lock. This keeps a hide or
+            // conversation switch from landing between the final check and a silent notify().
+            overlayCoordinator.withNotificationPresenceLock {
+                val snapshot = overlayCoordinator.currentPresenceFor(event.conversationId, observedRevision)
+                val silence = if (snapshot != null) {
+                    NotificationSilencePolicy(
+                        kind = NotificationKind.COMPLETION,
+                        presence = snapshot.toPolicyPresence(),
+                        systemAudible = snapshot.systemAudible,
+                        sameConversation = snapshot.conversationId == event.conversationId,
+                    )
+                } else {
+                    NotificationSilence.NORMAL
+                }
+                ChatNotificationOwners.CompletedPost(
+                    posted = sendGenerationDoneNotification(
+                        event.conversationId,
+                        event.senderName,
+                        contentPreview,
+                        silence,
+                    ),
+                    silent = silence == NotificationSilence.SILENT,
+                )
+            }
         }
     }
 

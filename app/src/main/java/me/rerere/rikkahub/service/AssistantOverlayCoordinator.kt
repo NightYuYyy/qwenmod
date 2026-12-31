@@ -35,109 +35,130 @@ class AssistantOverlayCoordinator(
     private val revision = AtomicLong(0L)
     private val _notificationPresence = MutableStateFlow(NotificationPresenceSnapshot.Empty)
     val notificationPresence: StateFlow<NotificationPresenceSnapshot> = _notificationPresence.asStateFlow()
+    private val notificationPresenceLock = Any()
 
     fun onVoiceSessionShown(sessionToken: Any, conversationId: Uuid? = null, minimized: Boolean = false) {
-        _state.update { it.copy(activeSession = VoiceOverlaySessionState(sessionToken, conversationId, minimized)) }
-        publishPresence(
-            sessionToken = sessionToken,
-            conversationId = conversationId,
-            visible = true,
-            attached = conversationId != null,
-            systemAudible = false,
-        )
+        synchronized(notificationPresenceLock) {
+            _state.update { it.copy(activeSession = VoiceOverlaySessionState(sessionToken, conversationId, minimized)) }
+            publishPresence(
+                sessionToken = sessionToken,
+                conversationId = conversationId,
+                visible = true,
+                attached = conversationId != null,
+                systemAudible = false,
+            )
+        }
     }
 
     fun onVoiceSessionConversationBound(sessionToken: Any, conversationId: Uuid) {
-        _state.update { state ->
-            val session = state.activeSession
-            if (session?.sessionToken ===
-                sessionToken) {
-                state.copy(activeSession = session.copy(conversationId = conversationId))
-            } else {
-                state
+        synchronized(notificationPresenceLock) {
+            _state.update { state ->
+                val session = state.activeSession
+                if (session?.sessionToken ===
+                    sessionToken) {
+                    state.copy(activeSession = session.copy(conversationId = conversationId))
+                } else {
+                    state
+                }
             }
+            val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
+            publishPresence(
+                sessionToken = sessionToken,
+                conversationId = conversationId,
+                visible = true,
+                attached = true,
+                systemAudible = false,
+            )
         }
-        val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
-        publishPresence(
-            sessionToken = sessionToken,
-            conversationId = conversationId,
-            visible = true,
-            attached = true,
-            systemAudible = false,
-        )
     }
 
     fun onVoiceSessionMinimizedChanged(sessionToken: Any, minimized: Boolean) {
-        _state.update { state ->
-            val session = state.activeSession
-            if (session?.sessionToken === sessionToken) {
-                state.copy(activeSession = session.copy(minimized = minimized))
-            } else {
-                state
+        synchronized(notificationPresenceLock) {
+            _state.update { state ->
+                val session = state.activeSession
+                if (session?.sessionToken === sessionToken) {
+                    state.copy(activeSession = session.copy(minimized = minimized))
+                } else {
+                    state
+                }
             }
+            val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
+            publishPresence(
+                sessionToken = sessionToken,
+                conversationId = session.conversationId,
+                visible = true,
+                attached = session.conversationId != null,
+                systemAudible = _notificationPresence.value.systemAudible,
+            )
         }
-        val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
-        publishPresence(
-            sessionToken = sessionToken,
-            conversationId = session.conversationId,
-            visible = true,
-            attached = session.conversationId != null,
-            systemAudible = _notificationPresence.value.systemAudible,
-        )
     }
 
     /** Publish whether the attached visual route is currently visible. */
     fun onVoiceSessionVisualChanged(sessionToken: Any, visible: Boolean) {
-        val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
-        publishPresence(
-            sessionToken = sessionToken,
-            conversationId = session.conversationId,
-            visible = visible,
-            attached = session.conversationId != null,
-            systemAudible = _notificationPresence.value.systemAudible,
-        )
+        synchronized(notificationPresenceLock) {
+            val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
+            publishPresence(
+                sessionToken = sessionToken,
+                conversationId = session.conversationId,
+                visible = visible,
+                attached = session.conversationId != null,
+                systemAudible = _notificationPresence.value.systemAudible,
+            )
+        }
     }
 
     /** Publish a verified system-audibility result for the currently attached voice session. */
     fun onVoiceSessionAudibilityChanged(sessionToken: Any, systemAudible: Boolean) {
-        val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
-        if (_notificationPresence.value.systemAudible == systemAudible) return
-        publishPresence(
-            sessionToken = sessionToken,
-            conversationId = session.conversationId,
-            visible = visualVisibilityFor(session),
-            attached = session.conversationId != null,
-            systemAudible = systemAudible,
-        )
+        synchronized(notificationPresenceLock) {
+            val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
+            if (_notificationPresence.value.systemAudible == systemAudible) return
+            publishPresence(
+                sessionToken = sessionToken,
+                conversationId = session.conversationId,
+                visible = visualVisibilityFor(session),
+                attached = session.conversationId != null,
+                systemAudible = systemAudible,
+            )
+        }
     }
 
     /** Publish verified TTS audibility for the currently bound conversation. */
     fun onConversationAudibilityChanged(conversationId: Uuid, systemAudible: Boolean) {
-        val session = _state.value.activeSession?.takeIf { it.conversationId == conversationId } ?: return
-        onVoiceSessionAudibilityChanged(session.sessionToken, systemAudible)
+        synchronized(notificationPresenceLock) {
+            val session = _state.value.activeSession?.takeIf { it.conversationId == conversationId } ?: return
+            onVoiceSessionAudibilityChanged(session.sessionToken, systemAudible)
+        }
     }
 
     fun onVoiceSessionHidden(sessionToken: Any) {
-        val ownsSession = _state.value.activeSession?.sessionToken === sessionToken
-        if (!ownsSession) return
-        _state.update { it.copy(activeSession = null) }
-        _notificationPresence.value = NotificationPresenceSnapshot(
-            revision = revision.incrementAndGet(),
-            timestampMillis = nowMillis(),
-        )
+        synchronized(notificationPresenceLock) {
+            val ownsSession = _state.value.activeSession?.sessionToken === sessionToken
+            if (!ownsSession) return
+            _state.update { it.copy(activeSession = null) }
+            _notificationPresence.value = NotificationPresenceSnapshot(
+                revision = revision.incrementAndGet(),
+                timestampMillis = nowMillis(),
+            )
+        }
     }
 
     /** Return whether [snapshot] still describes the active overlay and conversation. */
     fun isCurrentPresence(snapshot: NotificationPresenceSnapshot): Boolean {
-        val current = _notificationPresence.value
-        return current.revision == snapshot.revision &&
-            current.conversationId == snapshot.conversationId &&
-            current.timestampMillis == snapshot.timestampMillis &&
-            current.visible == snapshot.visible &&
-            current.attached == snapshot.attached &&
-            current.systemAudible == snapshot.systemAudible &&
-            current.reachable == snapshot.reachable
+        synchronized(notificationPresenceLock) {
+            val current = _notificationPresence.value
+            return current.revision == snapshot.revision &&
+                current.conversationId == snapshot.conversationId &&
+                current.timestampMillis == snapshot.timestampMillis &&
+                current.visible == snapshot.visible &&
+                current.attached == snapshot.attached &&
+                current.systemAudible == snapshot.systemAudible &&
+                current.reachable == snapshot.reachable
+        }
     }
+
+    /** Serialize a presence check and its side effect with hide/switch updates. */
+    internal fun <T> withNotificationPresenceLock(block: () -> T): T =
+        synchronized(notificationPresenceLock) { block() }
 
     /**
      * Read a presence snapshot only if it is still the current snapshot for [conversationId].
@@ -148,12 +169,14 @@ class AssistantOverlayCoordinator(
         conversationId: Uuid,
         expectedRevision: Long? = null,
     ): NotificationPresenceSnapshot? {
-        val snapshot = _notificationPresence.value
-        val activeConversation = _state.value.activeSession?.conversationId
-        if (activeConversation != conversationId || snapshot.conversationId != conversationId) return null
-        if (expectedRevision != null && snapshot.revision != expectedRevision) return null
-        if (!snapshot.reachable || !isCurrentPresence(snapshot)) return null
-        return snapshot
+        synchronized(notificationPresenceLock) {
+            val snapshot = _notificationPresence.value
+            val activeConversation = _state.value.activeSession?.conversationId
+            if (activeConversation != conversationId || snapshot.conversationId != conversationId) return null
+            if (expectedRevision != null && snapshot.revision != expectedRevision) return null
+            if (!snapshot.reachable || !isCurrentPresence(snapshot)) return null
+            return snapshot
+        }
     }
 
     private fun publishPresence(
