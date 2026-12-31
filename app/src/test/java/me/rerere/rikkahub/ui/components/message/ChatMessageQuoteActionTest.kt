@@ -8,8 +8,10 @@ import org.junit.Test
 class ChatMessageQuoteActionTest {
     @Test
     fun `assistant quote action is available with and without assistant bubbles`() {
-        val withBubble = messageQuoteActionState(MessageRole.ASSISTANT, showAssistantBubble = true, sourceVisible = true)
-        val withoutBubble = messageQuoteActionState(MessageRole.ASSISTANT, showAssistantBubble = false, sourceVisible = true)
+        val withBubble =
+            messageQuoteActionState(MessageRole.ASSISTANT, showAssistantBubble = true, sourceVisible = true)
+        val withoutBubble =
+            messageQuoteActionState(MessageRole.ASSISTANT, showAssistantBubble = false, sourceVisible = true)
 
         assertTrue(withBubble.bubbleLongPressEnabled)
         assertTrue(withBubble.actionSheetVisible)

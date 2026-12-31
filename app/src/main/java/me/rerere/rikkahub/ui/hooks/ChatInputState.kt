@@ -29,6 +29,27 @@ class ChatInputState {
 
     fun isImporting() = pendingImports > 0
 
+    private var submitting = false
+
+    /** An edit can suspend while loading or saving. Never clear a newer draft on completion. */
+    internal suspend fun submit(
+        onRejected: () -> Unit,
+        accept: suspend (List<UIMessagePart>, Uuid?, MessageQuote?) -> Boolean,
+    ) {
+        if (submitting) return
+        submitting = true
+        try {
+            val draft = toDraft()
+            if (!accept(getContents(), draft.editingMessageId, draft.quote)) {
+                onRejected()
+            } else if (toDraft() == draft) {
+                clearInput()
+            }
+        } finally {
+            submitting = false
+        }
+    }
+
     /** 在 [block] 执行期间计入 [pendingImports]，不论成功、失败还是取消都会复位 */
     suspend fun <T> trackImport(block: suspend () -> T): T {
         pendingImports++

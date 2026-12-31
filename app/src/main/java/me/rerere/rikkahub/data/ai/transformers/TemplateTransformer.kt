@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.data.ai.transformers
 
 import io.pebbletemplates.pebble.PebbleEngine
-import io.pebbletemplates.pebble.template.PebbleTemplate
 import io.pebbletemplates.pebble.loader.Loader
+import io.pebbletemplates.pebble.template.PebbleTemplate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.contentOrNull
@@ -49,7 +49,9 @@ class TemplateTransformer(
                         // quoted steers follow the same template path as normal
                         // user messages. Other notices remain system-generated
                         // content and retain their existing behavior.
-                        is UIMessagePart.Notice if part.metadata?.get("steer")?.jsonPrimitive?.contentOrNull == "true" -> {
+                        is UIMessagePart.Notice if part.metadata?.get(
+                            "steer"
+                        )?.jsonPrimitive?.contentOrNull == "true" -> {
                             part.copy(text = evaluateTemplate(
                                 template = template,
                                 text = part.text,
@@ -73,7 +75,8 @@ class TemplateTransformer(
     ): String {
         val result = StringWriter()
         template.evaluate(
-            result, mapOf(
+            result,
+            mapOf(
                 "message" to text,
                 "role" to role,
                 "time" to createdAt.toLocalTime(),

@@ -28,13 +28,21 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.isVisibleIn
+import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.ai.ui.limitContext
 import me.rerere.ai.ui.withQuoteAnchor
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.assistant.AssistantStageLatencyLogger
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
+import me.rerere.rikkahub.data.ai.tools.TurnToolSet
+import me.rerere.rikkahub.data.ai.tools.selector.ConversationRoutingSnapshot
+import me.rerere.rikkahub.data.ai.tools.selector.ConversationToolSelectionExtractor
+import me.rerere.rikkahub.data.ai.tools.selector.ToolRouterLogger
+import me.rerere.rikkahub.data.ai.tools.selector.ToolRouterMissClassifier
+import me.rerere.rikkahub.data.ai.tools.selector.ToolSelectionResult
+import me.rerere.rikkahub.data.ai.tools.selector.ToolSelectionSessionState
 import me.rerere.rikkahub.data.ai.transformers.Base64ImageToLocalFileTransformer
 import me.rerere.rikkahub.data.ai.transformers.DocumentAsPromptTransformer
 import me.rerere.rikkahub.data.ai.transformers.InputMessageTransformer
@@ -46,21 +54,12 @@ import me.rerere.rikkahub.data.ai.transformers.RegexOutputTransformer
 import me.rerere.rikkahub.data.ai.transformers.TemplateTransformer
 import me.rerere.rikkahub.data.ai.transformers.ThinkTagTransformer
 import me.rerere.rikkahub.data.ai.transformers.TimeReminderTransformer
+import me.rerere.rikkahub.data.ai.transformers.TransientTurnTimeTransformer
 import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
 import me.rerere.rikkahub.data.ai.transformers.onGenerationFinish
 import me.rerere.rikkahub.data.ai.transformers.transformThinkTags
 import me.rerere.rikkahub.data.ai.transformers.transforms
 import me.rerere.rikkahub.data.ai.transformers.visualTransforms
-import me.rerere.rikkahub.data.ai.tools.TurnToolSet
-import me.rerere.rikkahub.data.ai.tools.selector.ConversationRoutingSnapshot
-import me.rerere.rikkahub.data.ai.tools.selector.ConversationToolSelectionExtractor
-import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
-import me.rerere.rikkahub.data.ai.transformers.TransientTurnTimeTransformer
-import me.rerere.rikkahub.data.ai.tools.selector.ToolRouterLogger
-import me.rerere.rikkahub.data.ai.tools.selector.ToolRouterMissClassifier
-import me.rerere.rikkahub.data.ai.tools.selector.ToolSelectionResult
-import me.rerere.rikkahub.data.ai.tools.selector.ToolSelectionSessionState
-import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -72,6 +71,7 @@ import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.rikkahub.utils.toLocalString
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -163,7 +163,12 @@ fun resolveEffectiveChatModel(
     userText: String,
     findModelById: (Uuid) -> Model?,
 ): Model = resolveEffectiveChatModel(
-    assistant, primaryModel, turnContext?.isVoiceTurn == true, hasMediaAttachments, userText, findModelById = findModelById,
+    assistant,
+    primaryModel,
+    turnContext?.isVoiceTurn == true,
+    hasMediaAttachments,
+    userText,
+    findModelById = findModelById,
 )
 
 // Provider and tools must be chosen before a ChatTurnContext can be constructed.
@@ -190,7 +195,11 @@ internal fun Assistant.resolveReasoningLevel(
 ): ReasoningLevel =
     if (shortVoiceLowReasoning && isVoiceTurn && reasoningLevel == ReasoningLevel.AUTO &&
         isShortPlainInput(userText, hasMediaAttachments)
-    ) ReasoningLevel.LOW else reasoningLevel
+    ) {
+        ReasoningLevel.LOW
+    } else {
+        reasoningLevel
+    }
 
 internal fun Assistant.applyServiceTier(model: Model): Model =
     serviceTierOverride.preference?.let { model.copy(serviceTier = it) } ?: model
@@ -235,10 +244,14 @@ class ChatRequestFactory(
         val assistant = settings.getAssistantOf(conversation)
         private val primaryModel = settings.getChatModelOf(conversation)
             ?: throw IllegalStateException("No chat model selected")
+
         // Regeneration history is a prefix of the selected branch, not necessarily its latest turn.
         val snapshot = ConversationToolSelectionExtractor.extract(
-            conversation = if (history.size == conversation.messageNodes.size) conversation else
-                conversation.copy(messageNodes = conversation.messageNodes.take(history.size)),
+            conversation = if (history.size == conversation.messageNodes.size) {
+                conversation
+            } else {
+                conversation.copy(messageNodes = conversation.messageNodes.take(history.size))
+            },
             enabledSkillNames = assistant.enabledSkills,
         )
         private val candidates = settings.providers.filter { it.enabled }
@@ -425,8 +438,15 @@ class ChatRequestFactory(
                 }
                 turn.selfHealUsed = true
                 turn.toolSet.injectAll()
-                val supersededParts = if (base.parts.size <= message.parts.size) message.parts.drop(base.parts.size) else message.parts
-                val supersededTextChars = supersededParts.filterIsInstance<UIMessagePart.Text>().sumOf { it.text.length }
+                val supersededParts = if (base.parts.size <=
+                    message.parts.size) {
+                    message.parts.drop(base.parts.size)
+                } else {
+                    message.parts
+                }
+                val supersededTextChars = supersededParts.filterIsInstance<UIMessagePart.Text>().sumOf {
+                    it.text.length
+                }
                 val supersededCalls = supersededParts.filterIsInstance<UIMessagePart.Tool>().map { it.toolName }
                 toolRouterLogger.logSelfHeal(
                     conversationId = conversationKey,
@@ -533,7 +553,8 @@ class ChatRequestFactory(
     ): StepRequest {
         val assistant = turn.assistant
         val requestMessages = prepareChatMessages(
-            messages, assistant.contextMessageLimit,
+            messages,
+            assistant.contextMessageLimit,
             toolSet = turn.toolSet,
             systemPrompt = {
                 appendChatSystemPrompt(assistant, turn.conversationSystemPrompt, turn.memories, turn.toolSet)
@@ -556,7 +577,9 @@ class ChatRequestFactory(
             maxTokens = assistant.maxTokens,
             tools = turn.tools,
             reasoningLevel = assistant.resolveReasoningLevel(
-                turn.isVoiceTurn, turn.routingSnapshot.userText, turn.routingSnapshot.attachments.isNotEmpty(),
+                turn.isVoiceTurn,
+                turn.routingSnapshot.userText,
+                turn.routingSnapshot.attachments.isNotEmpty(),
             ),
             customHeaders = buildList {
                 addAll(assistant.customHeaders)
@@ -640,13 +663,18 @@ internal suspend fun prepareChatMessages(
     val projected = buildList {
         add(UIMessage.system(prompt = system).copy(isSynthetic = true))
         val visibleMessages = ContextOffloadPolicy.apply(messages.limitContext(limit)).withContinuationHint()
-        addAll(visibleMessages.map { message ->
-            if (message.quote?.isVisibleIn(messages, limit) == true) {
-                message.withQuoteAnchor()
-            } else {
-                message.copy(quote = null)
+        val sources = visibleMessages.filter { it.role == MessageRole.ASSISTANT }.mapTo(hashSetOf()) { it.id }
+        for (message in visibleMessages) {
+            val quote = message.quote
+            when {
+                quote == null -> add(message)
+                !quote.isEmpty && quote.sourceMessageId in sources -> add(message.withQuoteAnchor())
+                // Retain stale snapshots in history, but never create a timestamp-only request.
+                message.role != MessageRole.USER || !message.parts.isEmptyInputMessage() -> add(
+                    message.copy(quote = null)
+                )
             }
-        })
+        }
     }
     // After reminders, injections and templates, before notices become synthetic user turns.
     val transformed = transform(projected)

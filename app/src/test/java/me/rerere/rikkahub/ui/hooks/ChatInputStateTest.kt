@@ -1,11 +1,21 @@
 package me.rerere.rikkahub.ui.hooks
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import me.rerere.ai.ui.MessageQuote
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.ChatDraft
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.toMessageNode
+import me.rerere.rikkahub.service.AdmissionRejectReason
+import me.rerere.rikkahub.service.ConversationInbox
+import me.rerere.rikkahub.service.InputAdmissionDecision
+import me.rerere.rikkahub.service.InputPhase
+import me.rerere.rikkahub.service.admitChatInput
+import me.rerere.rikkahub.service.nextMessage
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,6 +146,54 @@ class ChatInputStateTest {
         }
         assertEquals(quote, restored.quote)
         assertFalse(restored.isEmpty())
+    }
+
+    @Test
+    fun `a quote pushed outside the window warns and keeps the draft until a retry succeeds`() = runBlocking {
+        val source = UIMessage.assistant("source")
+        val conversation = Conversation(assistantId = Uuid.random(), messageNodes = listOf(source.toMessageNode()))
+        val state = ChatInputState().apply { updateQuote(MessageQuote(source.id, quotedText = "source")) }
+        val before = state.toDraft()
+        var warnings = 0
+        state.submit(onRejected = { warnings++ }) { parts, id, quote ->
+            assertNull(id)
+            val decision = conversation.admitChatInput(parts, true, InputPhase.Idle, quote, limit = 1)
+            assertEquals(InputAdmissionDecision.Reject(AdmissionRejectReason.QUOTE_UNAVAILABLE), decision)
+            decision !is InputAdmissionDecision.Reject
+        }
+        assertEquals(1, warnings)
+        assertEquals(before, state.toDraft())
+
+        val inbox = ConversationInbox()
+        state.submit(onRejected = { warnings++ }) { parts, _, quote ->
+            val decision = conversation.admitChatInput(parts, true, InputPhase.Idle, quote, limit = 2)
+            decision is InputAdmissionDecision.Queue && inbox.enqueue(parts, quote = quote) != null
+        }
+        assertEquals(1, warnings)
+        assertTrue(state.toDraft().isEmpty())
+        assertEquals(before.quote, inbox.nextMessage()!!.quote)
+    }
+
+    @Test
+    fun `rejected edit keeps a quote-only draft and late acceptance does not clear new input`() = runBlocking {
+        val state = editing(emptyList())
+        state.updateQuote(MessageQuote(Uuid.random(), quotedText = "source"))
+        val before = state.toDraft()
+        var warnings = 0
+        state.submit(onRejected = { warnings++ }) { parts, id, quote ->
+            assertEquals(before.editingMessageId, id)
+            assertEquals(before.quote, quote)
+            assertTrue(parts.isEmpty())
+            false
+        }
+        assertEquals(1, warnings)
+        assertEquals(before, state.toDraft())
+        state.submit(onRejected = { warnings++ }) { _, _, _ ->
+            state.setMessageText("new input")
+            true
+        }
+        assertEquals("new input", state.toDraft().text)
+        assertEquals(1, warnings)
     }
 
     @Test

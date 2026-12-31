@@ -300,7 +300,10 @@ internal suspend fun ConversationSession.tryRelativeAlarmTurn(
     clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
     launcher: SystemClockLauncher,
 ): UIMessage? {
-    if (hasToolOverride || !queued.answer || queued.isEditing || queued.queueHint == QueueHint.STEER_FALLBACK) return null
+    if (hasToolOverride || !queued.answer || queued.isEditing ||
+        queued.queueHint == QueueHint.STEER_FALLBACK) {
+        return null
+    }
     val text = (queued.parts.singleOrNull() as? UIMessagePart.Text)?.text ?: return null
     val command = RelativeAlarmFastPath.match(assistant, text) ?: return null
     val job = currentCoroutineContext().job
@@ -594,11 +597,11 @@ class ChatService(
         val cancelled = session.tryUpdate { it.cancelPendingToolsForSteer() }
         if (cancelled == null) {
             // 状态已被并发解除审批（理论上同锁内不会发生）；保留插话，交给下一轮确定消费。
-            session.inbox.enqueueSteer(admission.text, admission.timing)
+            session.inbox.enqueueSteer(admission.text, admission.timing, admission.quote)
             dispatchInbox(session.id)
             return
         }
-        session.inbox.enqueueSteer(admission.text, admission.timing)
+        session.inbox.enqueueSteer(admission.text, admission.timing, admission.quote)
         launchContinuationAfterApprovalSteerLocked(session)
     }
 
@@ -891,22 +894,16 @@ class ChatService(
         sendMessageWithAdmission(conversationId, content, answer, quote)
     }
 
-    /**
-     * Steers are transient and do not carry a persisted [MessageQuote]. Only
-     * inject an anchor when the source belongs to this conversation's current
-     * model context. This keeps a stale or cross-conversation web request from
-     * leaking its quoted snapshot into an in-flight turn.
-     */
-    private fun quoteAnchorForSteer(
-        session: ConversationSession,
+    private fun ConversationSession.admitInput(
+        content: List<UIMessagePart>,
+        answer: Boolean,
+        phase: InputPhase,
         quote: MessageQuote?,
-        userText: String,
-    ): String? {
-        val current = session.state.value
-        val assistant = settingsStore.settingsFlow.value.getAssistantOf(current)
-        return quote
-            ?.takeIf { !it.isEmpty && it.isVisibleIn(current.currentMessages, assistant.contextMessageLimit) }
-            ?.anchorText(userText)
+    ): InputAdmissionDecision {
+        if (quote == null) return decideInputAdmission(content, answer, phase)
+        val current = state.value
+        val limit = settingsStore.settingsFlow.value.getAssistantOf(current).contextMessageLimit
+        return current.admitChatInput(content, answer, phase, quote, limit)
     }
 
     /**
@@ -923,14 +920,13 @@ class ChatService(
         synchronized(session) {
             // MOD r18: 所有文本/附件/长按发送共用统一准入，不再只看 isGenerating + Generating。
             val phase = session.inputPhase()
-            return when (val admission = decideInputAdmission(content, answer, phase, quote)) {
+            return when (val admission = session.admitInput(content, answer, phase, quote)) {
                 is InputAdmissionDecision.Reject -> null
                 is InputAdmissionDecision.Steer -> {
-                    val steerText = quoteAnchorForSteer(session, quote, admission.text) ?: admission.text
                     if (phase == InputPhase.AwaitingApproval) {
-                        acceptApprovalSteerLocked(session, admission.copy(text = steerText))
+                        acceptApprovalSteerLocked(session, admission)
                     } else {
-                        session.inbox.enqueueSteer(steerText, admission.timing)
+                        session.inbox.enqueueSteer(admission.text, admission.timing, admission.quote) ?: return null
                     }
                     admission
                 }
@@ -946,7 +942,7 @@ class ChatService(
                         session.inbox.resume()
                         if (hint == QueueHint.PAUSED) hint = QueueHint.NONE
                     }
-                    session.inbox.enqueue(content, answer, queueHint = hint, quote = quote)
+                    session.inbox.enqueue(content, answer, queueHint = hint, quote = quote) ?: return null
                     dispatchInbox(conversationId)
                     if (hint == admission.hint) admission else admission.copy(hint = hint)
                 }
@@ -965,7 +961,7 @@ class ChatService(
             val message = session.inbox.state.value.messages.find { it.id == messageId } ?: return
             if (message.isEditing) return
             val phase = session.inputPhase()
-            when (val admission = decideInputAdmission(message.parts, message.answer, phase, message.quote)) {
+            when (val admission = session.admitInput(message.parts, message.answer, phase, message.quote)) {
                 is InputAdmissionDecision.Reject -> return
                 is InputAdmissionDecision.Steer -> {
                     if (message.assistantOwned || message.reply != null) {
@@ -974,15 +970,10 @@ class ChatService(
                         return
                     }
                     val removed = session.inbox.remove(message.id) as? QueuedMessage ?: return
-                    val steerText = quoteAnchorForSteer(
-                        session,
-                        message.quote,
-                        message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text },
-                    ) ?: admission.text
                     if (phase == InputPhase.AwaitingApproval) {
-                        acceptApprovalSteerLocked(session, admission.copy(text = steerText))
+                        acceptApprovalSteerLocked(session, admission)
                     } else {
-                        session.inbox.enqueueSteer(steerText, admission.timing)
+                        session.inbox.enqueueSteer(admission.text, admission.timing, admission.quote)
                     }
                     cleanupQueuedAttachments(removed)
                 }
@@ -1181,7 +1172,7 @@ class ChatService(
                     val hasContent = processedContent.any { part ->
                         part !is UIMessagePart.Text || part.text.isNotBlank()
                     }
-                    if (!hasContent) {
+                    if (!hasContent && queued.quote?.isEmpty != false) {
                         nextTurnTools.register(conversationId, command)
                         val targetLabel = when (command) {
                             ExplicitToolCommand.All -> "全量工具"
@@ -1229,22 +1220,40 @@ class ChatService(
                             ).toMessageNode(),
                     )
                 }
-                session.flush()
+                val saved = session.flush()
                 session.submittingMessage = null
 
+                // Notices, queued turns or compression can move the window after admission.
+                if (queued.answer && queued.quote != null && processedContent.isEmptyInputMessage()) {
+                    val limit = settingsStore.settingsFlow.value.getAssistantOf(saved).contextMessageLimit
+                    check(queued.quote.isVisibleIn(saved.currentMessages, limit)) {
+                        context.getString(R.string.chat_quote_unavailable_context)
+                    }
+                }
                 val hasOverride = nextTurnTools.bind(conversationId, queued, parsedToolCommand?.command)
                 val localReply = if (notices.isEmpty() && resumeNotice == null) {
                     session.tryRelativeAlarmTurn(
-                        queued, assistant, hasToolOverride = hasOverride, launcher = systemClockLauncher(context),
+                        queued,
+                        assistant,
+                        hasToolOverride = hasOverride,
+                        launcher = systemClockLauncher(context),
                     )
-                } else null
+                } else {
+                    null
+                }
                 val result = when {
                     !queued.answer -> null
                     localReply == null -> runTurn(session)
                     else -> {
-                        val sender = assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
+                        val sender = assistant.name.ifEmpty {
+                            context.getString(
+                                R.string.assistant_page_default_assistant
+                            )
+                        }
                         appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(conversationId, localReply, sender))
-                        appEventBus.emit(AppEvent.ChatGenerationEnded(conversationId, sender, localReply.toText().take(50)))
+                        appEventBus.emit(
+                            AppEvent.ChatGenerationEnded(conversationId, sender, localReply.toText().take(50))
+                        )
                         TurnResult.Finished(AgentFinishReason.Completed)
                     }
                 }
@@ -1532,8 +1541,11 @@ class ChatService(
 
             val input = session.assistantInputFor(target.history)
             val turn = requestFactory.createContext(
-                settings, conversation, isVoiceTurn = input?.spokenVoice == true,
-                history = target.history, allowShortText = input == null,
+                settings,
+                conversation,
+                isVoiceTurn = input?.spokenVoice == true,
+                history = target.history,
+                allowShortText = input == null,
             )
             turn.trace = session.assistantTurn?.let { AssistantStageLatencyLogger.shared.find(it.id) }
             senderName = if (turn.assistant.useAssistantAvatar) {
@@ -2112,7 +2124,9 @@ class ChatService(
         // 必须和对话用同一个模型、同一套请求组装，才能命中提示词缓存
         val turn = activeTurn ?: session.assistantInputFor(conversation.currentMessages).let { input ->
             requestFactory.createContext(
-                settingsStore.awaitLoaded(), conversation, isVoiceTurn = input?.spokenVoice == true,
+                settingsStore.awaitLoaded(),
+                conversation,
+                isVoiceTurn = input?.spokenVoice == true,
                 allowShortText = input == null,
             )
         }
@@ -2443,17 +2457,20 @@ class ChatService(
         parts: List<UIMessagePart>,
         quote: MessageQuote? = null,
         preserveQuote: Boolean = false,
-    ) {
-        if (parts.isEmptyInputMessage() && quote?.isEmpty != false) return
+    ): Boolean {
         val settings = settingsStore.awaitLoaded()
-
-        mutate(conversationId) { conversation ->
-            conversation.editMessage(
-                messageId,
-                parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)),
-                quote,
-                preserveQuote,
-            )
+        return withLoadedSession(conversationId) { session ->
+            session.tryUpdate { conversation ->
+                conversation.editMessage(
+                    messageId,
+                    parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)),
+                    quote,
+                    preserveQuote,
+                ).takeUnless { it === conversation }
+            } ?: return@withLoadedSession false
+            session.flush()
+            dispatchInbox(conversationId)
+            true
         }
     }
 

@@ -266,7 +266,7 @@ fun ChatMessage(
         val showActions = if (lastMessage) {
             !loading
         } else {
-            message.parts.isEmptyUIMessage().not()
+            !message.parts.isEmptyUIMessage() || message.quote?.isEmpty == false
         }
 
         val motionScheme = MaterialTheme.motionScheme

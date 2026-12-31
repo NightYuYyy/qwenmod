@@ -19,7 +19,7 @@ import me.rerere.rikkahub.R
 @Composable
 internal fun MessageQuoteBlock(
     quote: MessageQuote,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -27,7 +27,7 @@ internal fun MessageQuoteBlock(
         modifier = Modifier
             .fillMaxWidth(0.88f)
             .clip(MaterialTheme.shapes.medium)
-            .clickable(onClick = onClick),
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick)),
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             Text(

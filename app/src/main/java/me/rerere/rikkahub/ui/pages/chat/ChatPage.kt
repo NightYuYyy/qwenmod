@@ -361,6 +361,13 @@ private fun ChatPageContent(
     val chatScrollAnchor = remember(setting.displaySetting.chatScrollMode) {
         ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
     }
+    fun submitMessage(answer: Boolean) {
+        vm.submitMessage(
+            answer = answer,
+            onQueued = { chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes) },
+            onRejected = { toaster.show(quoteSendFailedMessage, type = ToastType.Warning) },
+        )
+    }
     val listScrolledUnderTopBar by remember(chatListState, previewListState) {
         derivedStateOf {
             if (previewMode) previewListState.canScrollBackward else chatListState.canScrollBackward
@@ -453,39 +460,9 @@ virtualScreenActive = virtualScreenActive,
                             toaster.show("请先选择模型", type = ToastType.Error)
                             return@ChatInput
                         }
-                        val accepted = if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = inputState.getContents(),
-                                messageId = inputState.editingMessage!!,
-                                quote = inputState.quote,
-                            )
-                        } else {
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(inputState.getContents(), quote = inputState.quote)
-                        }
-                        if (accepted) {
-                            inputState.clearInput()
-                        } else {
-                            toaster.show(quoteSendFailedMessage, type = ToastType.Warning)
-                        }
+                        submitMessage(answer = true)
                     },
-                    onLongSendClick = {
-                        val accepted = if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = inputState.getContents(),
-                                messageId = inputState.editingMessage!!,
-                                quote = inputState.quote,
-                            )
-                        } else {
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(content = inputState.getContents(), answer = false, quote = inputState.quote)
-                        }
-                        if (accepted) {
-                            inputState.clearInput()
-                        } else {
-                            toaster.show(quoteSendFailedMessage, type = ToastType.Warning)
-                        }
-                    },
+                    onLongSendClick = { submitMessage(answer = false) },
                     onUpdateChatModel = vm::setChatModel,
                     onUpdateAssistant = vm::updateAssistant,
                     onMoreClick = {
@@ -529,12 +506,10 @@ virtualScreenActive = virtualScreenActive,
                     }
                 },
                 onQuoteClick = { sourceMessageId ->
-                    val index = messageIndexForQuote(conversation.messageNodes, sourceMessageId)
-                    if (index >= 0) {
-                        scope.launch { chatListState.requestScrollToItem(index) }
-                    } else {
+                    val index = messageIndexForQuote(conversation.messageNodes, sourceMessageId) {
                         toaster.show(quoteSourceMissingMessage, type = ToastType.Warning)
                     }
+                    if (index >= 0) scope.launch { chatListState.requestScrollToItem(index) }
                 },
                 onForkMessage = {
                     if (forkTask.job?.isActive != true) {
@@ -659,8 +634,15 @@ virtualScreenActive = virtualScreenActive,
     }
 }
 
-internal fun messageIndexForQuote(nodes: List<MessageNode>, sourceMessageId: Uuid): Int =
-    nodes.indexOfFirst { node -> node.currentMessage.id == sourceMessageId }
+internal fun messageIndexForQuote(
+    nodes: List<MessageNode>,
+    sourceMessageId: Uuid,
+    onMissing: () -> Unit = {},
+): Int {
+    val index = nodes.indexOfFirst { it.currentMessage.id == sourceMessageId }
+    if (index < 0) onMissing()
+    return index
+}
 
 @Composable
 private fun ChatFilesPickerSheet(

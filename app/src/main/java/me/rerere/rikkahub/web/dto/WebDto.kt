@@ -51,7 +51,9 @@ data class EditMessageRequest(
     val quote: MessageQuote? = null,
     /** Set this when an existing quote should be removed; omitted quote preserves it. */
     val clearQuote: Boolean = false,
-)
+) {
+    val preserveQuote: Boolean get() = quote == null && !clearQuote
+}
 
 @Serializable
 data class ForkConversationRequest(
@@ -238,6 +240,7 @@ data class QueuedMessageDto(
     val answer: Boolean = true,
     val queueHint: String = "NONE",
     val isEditing: Boolean = false,
+    val quote: MessageQuote? = null,
 )
 
 @Serializable
@@ -246,6 +249,7 @@ data class QueuedSteerDto(
     val text: String,
     val createdAt: Long,
     val timing: String = "NEXT_STEP",
+    val quote: MessageQuote? = null,
 )
 
 @Serializable
@@ -279,6 +283,7 @@ data class MessageDto(
     val stepCount: Int? = null,
     val translation: String? = null,
     val isContextCheckpoint: Boolean = false,
+    val quote: MessageQuote? = null,
 )
 
 @Serializable
@@ -404,6 +409,7 @@ fun InboxState.toQueueDto() = ConversationQueueDto(
             answer = message.answer,
             queueHint = message.queueHint.name,
             isEditing = message.isEditing,
+            quote = message.quote,
         )
     },
     steers = steers.map { steer ->
@@ -412,6 +418,7 @@ fun InboxState.toQueueDto() = ConversationQueueDto(
             text = steer.text,
             createdAt = steer.createdAt,
             timing = steer.timing.name,
+            quote = steer.quote,
         )
     },
     paused = paused,
@@ -470,4 +477,5 @@ fun UIMessage.toDto() = MessageDto(
     stepCount = stepCount,
     translation = translation,
     isContextCheckpoint = isContextCheckpoint,
+    quote = quote,
 )

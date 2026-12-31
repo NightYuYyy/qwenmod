@@ -281,7 +281,7 @@ fun ChatMessageActionsSheet(
             .any { it.text.isNotBlank() }
         val actions = buildList {
             add(MessageSheetAction(HugeIcons.TextSelection, stringResource(R.string.select_and_copy), onClick = onSelectAndCopy))
-            if (message.role == MessageRole.ASSISTANT && onQuote != null) {
+            if (hasTextContent && message.role == MessageRole.ASSISTANT && onQuote != null) {
                 add(
                     MessageSheetAction(
                         HugeIcons.TextSelection,

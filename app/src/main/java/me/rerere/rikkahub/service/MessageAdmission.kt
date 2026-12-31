@@ -2,8 +2,10 @@ package me.rerere.rikkahub.service
 
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.MessageQuote
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
+import me.rerere.ai.ui.isVisibleIn
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 
@@ -39,10 +41,15 @@ enum class QueueHint {
 
 enum class AdmissionRejectReason {
     EMPTY,
+    QUOTE_UNAVAILABLE,
 }
 
 sealed interface InputAdmissionDecision {
-    data class Steer(val text: String, val timing: SteerTiming) : InputAdmissionDecision
+    data class Steer(
+        val text: String,
+        val timing: SteerTiming,
+        val quote: MessageQuote? = null
+    ) : InputAdmissionDecision
     data class Queue(val hint: QueueHint = QueueHint.NONE) : InputAdmissionDecision
     data class Reject(val reason: AdmissionRejectReason) : InputAdmissionDecision
 }
@@ -114,6 +121,25 @@ internal fun List<UIMessagePart>.steerablePlainTextOrNull(): String? {
     return texts.joinToString("\n").trim().takeIf { it.isNotEmpty() }
 }
 
+/** A quote can fall out of context when the user message itself advances the window. */
+internal fun Conversation.admitChatInput(
+    content: List<UIMessagePart>,
+    answer: Boolean,
+    phase: InputPhase,
+    quote: MessageQuote?,
+    limit: Int,
+): InputAdmissionDecision {
+    val decision = decideInputAdmission(content, answer, phase, quote)
+    if (quote == null || !answer || decision is InputAdmissionDecision.Reject) return decision
+    if (decision is InputAdmissionDecision.Steer) {
+        return decision.copy(quote = quote.takeIf { !it.isEmpty && it.isVisibleIn(currentMessages, limit) })
+    }
+    if (content.isEmptyInputMessage() && !quote.isVisibleIn(currentMessages + UIMessage.user(""), limit)) {
+        return InputAdmissionDecision.Reject(AdmissionRejectReason.QUOTE_UNAVAILABLE)
+    }
+    return decision
+}
+
 /**
  * 所有文本/悬浮窗/长按入口的统一准入函数。
  * 纯文本且任务可接纳时直接插话；附件、仅记录、压缩中、收尾中、暂停都明确排队并带上原因。
@@ -124,11 +150,9 @@ internal fun decideInputAdmission(
     phase: InputPhase,
     quote: MessageQuote? = null,
 ): InputAdmissionDecision {
-    // A quote-only turn is a real user turn. The quote snapshot is persisted with
-    // the message and becomes the request anchor later, so it must not be rejected
-    // by the ordinary body/attachment emptiness check.
-    val quoteOnly = content.isEmptyInputMessage() && quote?.isEmpty == false
-    if (content.isEmptyInputMessage() && !quoteOnly) return InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
+    if (content.isEmptyInputMessage() && quote?.isEmpty != false) {
+        return InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
+    }
     val text = content.steerablePlainTextOrNull()
     if (!answer) return InputAdmissionDecision.Queue(QueueHint.ANSWER_FALSE)
     if (text == null) {
@@ -157,7 +181,13 @@ internal fun decideInputAdmission(
 
 /** 排队消息的「立即发送 / 改为插话」按钮可用性；实际执行时服务端仍会按同一套相位重新判定。 */
 internal fun queuedMessageAction(message: QueuedMessage, phase: InputPhase): QueueActionAvailability {
-    if (message.isEditing) return QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = false, block = QueueActionBlock.EDITING)
+    if (message.isEditing) {
+        return QueueActionAvailability(
+            QueueActionKind.SEND_NOW,
+            enabled = false,
+            block = QueueActionBlock.EDITING
+        )
+    }
     val steerablePhase = phase == InputPhase.Streaming ||
         phase == InputPhase.ToolExecuting ||
         phase == InputPhase.AwaitingApproval
@@ -167,7 +197,11 @@ internal fun queuedMessageAction(message: QueuedMessage, phase: InputPhase): Que
                 QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = false, block = QueueActionBlock.COMPRESSING)
 
             InputPhase.TerminalCommitting ->
-                QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = false, block = QueueActionBlock.TERMINAL_COMMITTING)
+                QueueActionAvailability(
+                    QueueActionKind.SEND_NOW,
+                    enabled = false,
+                    block = QueueActionBlock.TERMINAL_COMMITTING
+                )
 
             else -> QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = true)
         }

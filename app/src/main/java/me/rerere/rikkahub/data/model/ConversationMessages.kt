@@ -2,11 +2,13 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishPendingTools
+import me.rerere.ai.ui.isEmptyInputMessage
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -39,6 +41,9 @@ internal fun Conversation.editMessage(
     val node = getMessageNodeByMessageId(messageId) ?: return this
     val original = node.messages.first { it.id == messageId }
     val effectiveQuote = if (preserveQuote) original.quote else quote
+    // Resolve an omitted Web quote against the latest branch before validating the edit.
+    if (effectiveQuote != null && (original.role != MessageRole.USER || original.isContextCheckpoint)) return this
+    if (parts.isEmptyInputMessage() && effectiveQuote?.isEmpty != false) return this
     val edited = if (original.isContextCheckpoint) {
         // 摘要原地改写：新建分支会丢掉检查点标记，删除摘要时还会露出旧版本。
         original.copy(parts = parts, quote = effectiveQuote)

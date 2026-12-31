@@ -72,6 +72,7 @@ data class QueuedSteer(
     val text: String,
     val createdAt: Long = System.currentTimeMillis(),
     val timing: SteerTiming = SteerTiming.NEXT_STEP,
+    val quote: MessageQuote? = null,
 ) : InboxItem
 
 /** 收件箱决定的下一轮 */
@@ -116,10 +117,10 @@ class ConversationInbox {
 
     /** 放入一条运行中插话，StateFlow 状态变化会唤醒正在等待的模型请求，不会丢信号 */
     @Synchronized
-    fun enqueueSteer(text: String, timing: SteerTiming = SteerTiming.NEXT_STEP): Uuid? {
+    fun enqueueSteer(text: String, timing: SteerTiming = SteerTiming.NEXT_STEP, quote: MessageQuote? = null): Uuid? {
         val clean = text.trim()
         if (clean.isEmpty()) return null
-        val steer = QueuedSteer(text = clean, timing = timing)
+        val steer = QueuedSteer(text = clean, timing = timing, quote = quote)
         mutableState.value = state.value.copy(steers = state.value.steers + steer)
         return steer.id
     }
@@ -146,7 +147,7 @@ class ConversationInbox {
             }
             UIMessagePart.Notice(
                 title = "用户插话 · 最高优先级",
-                text = "$instruction\n\n${steer.text}",
+                text = "$instruction\n\n${steer.quote?.anchorText(steer.text) ?: steer.text}",
                 metadata = buildJsonObject {
                     put("steer", "true")
                     put("steer_id", steer.id.toString())
@@ -174,6 +175,7 @@ class ConversationInbox {
         val promoted = current.steers.map { steer ->
             QueuedMessage(
                 parts = listOf(UIMessagePart.Text(steer.text)),
+                quote = steer.quote,
                 queueHint = QueueHint.STEER_FALLBACK,
             )
         }
