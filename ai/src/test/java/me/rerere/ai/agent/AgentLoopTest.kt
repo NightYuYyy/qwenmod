@@ -635,7 +635,7 @@ class AgentLoopTest {
     }
 
     @Test
-    fun `stream retry is gated after the first chunk and preserves partial content`() = runTest {
+    fun `partial text blocks retries and survives serialization with the interruption flag`() = runTest {
         provider.stream {
             text("partial")
             throw IOException("connection reset")
@@ -655,6 +655,7 @@ class AgentLoopTest {
         val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
         assertEquals(listOf("partial"), interrupted.texts())
         assertTrue(interrupted.streamInterrupted)
+        assertEquals(interrupted, Json.decodeFromString<UIMessage>(Json.encodeToString(interrupted)))
         assertEquals(1, events.messageIds().size)
         assertEquals(1, events.count {
             it is AgentEvent.MessageUpdated && it.message.streamInterrupted
@@ -673,6 +674,7 @@ class AgentLoopTest {
 
         val retrying = events.filterIsInstance<AgentEvent.Retrying>().single()
         assertEquals(1, retrying.attempt.retry)
+        assertEquals(3, retrying.attempt.maxRetries)
         assertEquals(listOf("full"), events.finished().message.texts())
         assertEquals(2, provider.requests.size)
     }
@@ -741,6 +743,8 @@ class AgentLoopTest {
                 assertNull("${case.name} should recover", failure)
                 assertEquals("${case.name} should retry once", 2, candidate.requests.size)
                 assertEquals(listOf("recovered"), events.finished().message.texts())
+                assertEquals(setOf(events.finished().message.id), events.messageIds())
+                assertFalse(events.filterIsInstance<AgentEvent.MessageUpdated>().any { it.message.streamInterrupted })
             } else {
                 assertTrue("${case.name} should propagate the callback error", failure is IOException)
                 assertEquals("${case.name} must not retry", 1, candidate.requests.size)

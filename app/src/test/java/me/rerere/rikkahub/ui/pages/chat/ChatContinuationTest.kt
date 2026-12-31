@@ -23,6 +23,14 @@ class ChatContinuationTest {
     }
 
     @Test
+    fun `attachment-only draft requires confirmation before append`() {
+        assertEquals(
+            ContinuationDraftDecision.CONFIRM_APPEND,
+            continuationDraftDecision("", hasOtherParts = true, prompt = prompt),
+        )
+    }
+
+    @Test
     fun `existing continuation prompt is not duplicated`() {
         assertEquals(
             ContinuationDraftDecision.ALREADY_PRESENT,

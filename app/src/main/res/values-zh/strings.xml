@@ -2378,9 +2378,9 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_morning_briefing_feeds_label">晨报 RSS/Atom 订阅源 URL</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_desc">每行一个公网 HTTP/HTTPS 订阅地址（最多 5 个，自动去重）</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_placeholder">https://example.com/feed.xml</string>
-  <string name="chat_page_interrupted_continue">回覆已中斷 · 續寫草稿</string>
-  <string name="chat_page_continue_prompt">從上一則回覆中斷處繼續，不要重複內容。</string>
-  <string name="chat_page_continue_confirm_title">要將續寫提示附加到草稿嗎？</string>
-  <string name="chat_page_continue_confirm">附加到草稿</string>
-  <string name="chat_page_continue_already_in_draft">續寫提示已在草稿中</string>
+  <string name="chat_page_interrupted_continue">回复已中断 · 续写草稿</string>
+  <string name="chat_page_continue_prompt">从上一条回复中断处继续，不要重复内容。</string>
+  <string name="chat_page_continue_confirm_title">要将续写提示词添加到草稿吗？</string>
+  <string name="chat_page_continue_confirm">添加到草稿</string>
+  <string name="chat_page_continue_already_in_draft">续写提示词已在草稿中</string>
 </resources>

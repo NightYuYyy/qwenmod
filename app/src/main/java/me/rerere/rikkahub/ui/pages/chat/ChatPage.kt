@@ -322,6 +322,7 @@ private fun ChatPageContent(
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var pendingContinuation by remember { mutableStateOf<String?>(null) }
+    val continuationAlreadyInDraft = stringResource(R.string.chat_page_continue_already_in_draft)
     // 创建分支要先复制附件，完成之前再点不再建第二个；失败或取消后任务结束，可以再点。
     // 界面不显示它，不需要触发重组
     val forkTask = remember { object { var job: Job? = null } }
@@ -534,10 +535,7 @@ virtualScreenActive = virtualScreenActive,
                         ContinuationDraftDecision.FILL ->
                             inputState.appendText(prompt)
                         ContinuationDraftDecision.ALREADY_PRESENT ->
-                            toaster.show(
-                                stringResource(R.string.chat_page_continue_already_in_draft),
-                                type = ToastType.Info,
-                            )
+                            toaster.show(continuationAlreadyInDraft, type = ToastType.Info)
                         ContinuationDraftDecision.CONFIRM_APPEND -> pendingContinuation = prompt
                     }
                 },
