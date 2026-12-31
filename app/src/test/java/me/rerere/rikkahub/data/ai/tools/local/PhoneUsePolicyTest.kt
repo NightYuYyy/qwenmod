@@ -115,6 +115,49 @@ class PhoneUsePolicyTest {
     }
 
     @Test
+    fun `screenshot of every sensitive screen is handed back`() {
+        val sensitiveScreens = listOf(
+            screen(label = "Password"),
+            screen(label = "Enter verification code"),
+            screen(label = "Confirm payment"),
+            screen(
+                label = "Allow access",
+                packageName = "com.android.permissioncontroller",
+                windowType = PhoneLayerPolicy.TYPE_SYSTEM,
+            ),
+            screen(label = "Unlock", packageName = "com.android.systemui"),
+        )
+
+        sensitiveScreens.forEach { sensitiveScreen ->
+            val decision = classifyPhoneUseRequest(args("screenshot"), sensitiveScreen)
+            assertEquals(PhoneUsePolicyTier.HAND_BACK, decision.tier)
+            assertTrue(decision.mustHandBack)
+        }
+
+        val unknown = classifyPhoneUseRequest(
+            args("screenshot"),
+            screen().copy(packageName = null, appLabel = null, packages = emptySet()),
+        )
+        assertEquals(PhoneUsePolicyTier.UNKNOWN, unknown.tier)
+        assertTrue(unknown.mustHandBack)
+    }
+
+    @Test
+    fun `ordinary screenshot remains read only`() {
+        val decision = classifyPhoneUseRequest(args("screenshot"), screen(label = "News"))
+        assertEquals(PhoneUsePolicyTier.READ_ONLY, decision.tier)
+        assertFalse(decision.mustHandBack)
+    }
+
+    @Test
+    fun `screenshot with unknown screen evidence is handed back`() {
+        val decision = classifyPhoneUseRequest(args("screenshot"), null)
+        assertEquals(PhoneUsePolicyTier.UNKNOWN, decision.tier)
+        assertEquals(PhoneUseSensitiveReason.UNKNOWN_SCREEN, decision.reason)
+        assertTrue(decision.mustHandBack)
+    }
+
+    @Test
     fun `approval summary redacts typed text`() {
         val summary = phoneUseApprovalSummary(
             "{\"action\":\"type\",\"text\":\"secret-otp-123456\",\"element\":2}",
@@ -122,6 +165,14 @@ class PhoneUsePolicyTest {
         assertTrue(summary.contains("text redacted"))
         assertTrue(summary.contains("element #2"))
         assertFalse(summary.contains("secret-otp-123456"))
+    }
+
+    @Test
+    fun `approval summary fails closed for unknown actions`() {
+        assertEquals(
+            "phone_use action requires confirmation",
+            phoneUseApprovalSummary("{\"action\":\"explode\",\"text\":\"secret\"}"),
+        )
     }
 
     private fun args(action: String) = buildJsonObject { put("action", action) }

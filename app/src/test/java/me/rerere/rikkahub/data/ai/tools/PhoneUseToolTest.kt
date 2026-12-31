@@ -40,11 +40,15 @@ import kotlin.math.abs
 class PhoneUseToolTest {
     private val manager = PhoneUseManager()
     private val controller = FakeController(manager)
+    private val savedScreenshots = mutableListOf<ByteArray>()
     private var floatingWindowOn = true
     private var checkedInSystem = false
     private val tool: Tool = buildPhoneUseTool(
         manager = manager,
-        saveScreenshot = { "file:///screenshot.jpg" },
+        saveScreenshot = {
+            savedScreenshots += it
+            "file:///screenshot.jpg"
+        },
         isFloatingWindowOn = { floatingWindowOn },
         isCheckedInSystem = { checkedInSystem },
     )
@@ -61,8 +65,38 @@ class PhoneUseToolTest {
     @Test
     fun `read only actions skip approval while ordinary actions require it`() {
         assertFalse(tool.needsApproval(buildJsonObject { put("action", "observe") }))
+        assertFalse(tool.needsApproval(buildJsonObject { put("action", "screenshot") }))
         assertTrue(tool.needsApproval(buildJsonObject { put("action", "tap") }))
         assertFalse(tool.needsApproval(buildJsonObject { put("action", "unknown") }))
+    }
+
+    @Test
+    fun `sensitive screenshot is handed back before image capture`() = runTest {
+        manager.attach(controller)
+        controller.extraElements = listOf(
+            PhoneElement(
+                index = 3, className = "EditText", label = "Verification code", resourceId = "otp_code",
+                left = 0, top = 0, right = 100, bottom = 100, clickable = false, editable = true,
+                scrollable = false, checked = null, focused = true,
+            ),
+        )
+
+        val output = call { put("action", "screenshot") }
+
+        assertTrue(output.contains("stopped for your safety"))
+        assertEquals(0, controller.screenshotCalls)
+        assertTrue(savedScreenshots.isEmpty())
+    }
+
+    @Test
+    fun `ordinary screenshot is captured`() = runTest {
+        manager.attach(controller)
+
+        val output = call { put("action", "screenshot") }
+
+        assertTrue(output.contains("Screenshot of Demo"))
+        assertEquals(1, controller.screenshotCalls)
+        assertEquals(1, savedScreenshots.size)
     }
 
     @Test
@@ -503,6 +537,7 @@ class PhoneUseToolTest {
         val nodeActions = mutableListOf<Pair<Int, PhoneNodeAction>>()
         val strokeGestures = mutableListOf<List<PhoneGestureSegment>>()
         val idleWaits = mutableListOf<Pair<Long, Long>>()
+        var screenshotCalls = 0
         var nodeActionSucceeds = true
         var afterGesture: () -> Unit = {}
         var extraElements: List<PhoneElement> = emptyList()
@@ -527,7 +562,10 @@ class PhoneUseToolTest {
             truncated = false,
         )
 
-        override suspend fun screenshot(maxSide: Int) = ByteArray(0)
+        override suspend fun screenshot(maxSide: Int): ByteArray {
+            screenshotCalls++
+            return ByteArray(0)
+        }
 
         override suspend fun gesture(fromX: Float, fromY: Float, toX: Float, toY: Float, durationMs: Long): Boolean {
             gestures += listOf(fromX, fromY, toX, toY)

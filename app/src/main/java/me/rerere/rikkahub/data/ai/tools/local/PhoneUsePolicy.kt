@@ -128,17 +128,24 @@ internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecisio
     return PhoneUsePolicyDecision(PhoneUsePolicyTier.CONFIRMATION)
 }
 
-/** Combines action and screen policy. Read-only actions remain safe on a sensitive screen. */
+/** Combines action and screen policy. Screenshots must prove the current screen is safe. */
 internal fun classifyPhoneUseRequest(args: JsonElement, screen: PhoneScreen?): PhoneUsePolicyDecision {
     val actionDecision = classifyPhoneUseAction(args)
     if (actionDecision.tier == PhoneUsePolicyTier.UNKNOWN) return actionDecision
     if (actionDecision.tier == PhoneUsePolicyTier.READ_ONLY) {
-        // A read-only request still needs a known host snapshot. This prevents a missing
-        // accessibility result from being treated as a safe screen observation.
-        return if (screen == null) {
+        val action = (args as? JsonObject)?.stringValue("action")?.trim()?.lowercase(Locale.ROOT)
+        // observe/list_apps/wait return non-visual host data. A screenshot includes the
+        // complete display and must fail closed when its current screen is sensitive or
+        // cannot be classified.
+        if (action != "screenshot") return if (screen == null) {
             PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
         } else {
             actionDecision
+        }
+        val screenDecision = classifyPhoneUseScreen(screen)
+        return when {
+            screenDecision.mustHandBack -> screenDecision
+            else -> actionDecision
         }
     }
 
@@ -160,6 +167,9 @@ internal fun classifyPhoneUseRequest(args: JsonElement, screen: PhoneScreen?): P
 internal fun phoneUseApprovalSummary(input: String): String {
     val args = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(input) as? JsonObject }.getOrNull()
         ?: return "phone_use action requires confirmation"
+    if (classifyPhoneUseAction(args).tier == PhoneUsePolicyTier.UNKNOWN) {
+        return "phone_use action requires confirmation"
+    }
     val action = args.stringValue("action")?.lowercase(Locale.ROOT)?.let { sanitizeLabel(it).take(32) }
         ?: return "phone_use action requires confirmation"
     val target = args.stringValue("element")?.let { "element #${safeNumber(it)}" }
