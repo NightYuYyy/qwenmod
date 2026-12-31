@@ -24,8 +24,6 @@ import me.rerere.rikkahub.data.ai.tools.local.PHONE_USE_TOOL_NAME
  * 输出是给模型看的界面元素文本 (不是 JSON), 详情沿用默认渲染
  */
 object PhoneUseToolUI : ToolUIRenderer {
-    private const val TEXT_MAX_CHARS = 40
-
     override val toolName: String = PHONE_USE_TOOL_NAME
 
     override fun icon(context: ToolUIContext): ImageVector =
@@ -78,9 +76,10 @@ object PhoneUseToolUI : ToolUIRenderer {
                 else -> generic
             }
 
-            "type" -> args.getStringContent("text")
-                ?.let { if (it.length > TEXT_MAX_CHARS) it.take(TEXT_MAX_CHARS) + "…" else it }
-                ?.let { stringResource(R.string.chat_message_tool_phone_use_type_text, it) }
+            // Never put typed text in an approval card or tool title. It can be a password,
+            // one-time code, payment detail, or other secret even when the target is unknown.
+            "type" -> target(context)
+                ?.let { "${stringResource(R.string.chat_message_tool_phone_use_type)} $it" }
                 ?: stringResource(R.string.chat_message_tool_phone_use_type)
 
             "press" -> when (args.getStringContent("key")?.lowercase()) {
@@ -91,6 +90,9 @@ object PhoneUseToolUI : ToolUIRenderer {
                 "enter" -> stringResource(R.string.chat_message_tool_phone_use_press_enter)
                 else -> generic
             }
+
+            "click", "long_click", "scroll_forward", "scroll_backward", "expand", "collapse", "select", "dismiss" ->
+                target(context)?.let { "${args.getStringContent("action")} $it" } ?: generic
 
             "open_app" -> args.getStringContent("app")
                 ?.let { stringResource(R.string.chat_message_tool_phone_use_open_app_name, it) }
