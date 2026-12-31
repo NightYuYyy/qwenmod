@@ -46,16 +46,17 @@ internal fun CoroutineScope.collectTtsSpeaking(
  * Uses user-configured TTS providers instead of system TTS.
  */
 @Composable
-fun rememberCustomTtsState(): CustomTtsState {
+fun rememberCustomTtsState(requestAssistantAudioFocus: Boolean = false): CustomTtsState {
     val context = LocalContext.current
     val settingsStore = koinInject<SettingsStore>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
 
     // Remember the CustomTtsState instance across recompositions
-    val ttsState = remember {
+    val ttsState = remember(requestAssistantAudioFocus) {
         CustomTtsStateImpl(
             context = context.applicationContext,
-            settingsStore = settingsStore
+            settingsStore = settingsStore,
+            requestAssistantAudioFocus = requestAssistantAudioFocus,
         )
     }
 
@@ -138,7 +139,9 @@ interface CustomTtsState {
  */
 private class CustomTtsStateImpl(
     private val context: Context,
-    private val settingsStore: SettingsStore
+    private val settingsStore: SettingsStore,
+    /** Focus is opt-in because this state is also used for ordinary app-wide Speak events. */
+    private val requestAssistantAudioFocus: Boolean,
 ) : CustomTtsState, KoinComponent {
 
     private val ttsManager by inject<TTSManager>()
@@ -148,33 +151,42 @@ private class CustomTtsStateImpl(
     private var currentJob: Job? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val _audioFocusGranted = kotlinx.coroutines.flow.MutableStateFlow(false)
-    private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build(),
-        )
-        .setAcceptsDelayedFocusGain(false)
-        .setOnAudioFocusChangeListener { change ->
-            when (change) {
-                AudioManager.AUDIOFOCUS_GAIN -> _audioFocusGranted.value = true
-                AudioManager.AUDIOFOCUS_LOSS,
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
-                -> _audioFocusGranted.value = false
+    /**
+     * Assistant playback may duck other media while it is speaking. Generic TTS callers leave
+     * this request disabled, so merely creating a CustomTtsState cannot change global audio.
+     */
+    private val audioFocusRequest: AudioFocusRequest? = requestAssistantAudioFocus.takeIf { it }?.let {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener { change ->
+                when (change) {
+                    AudioManager.AUDIOFOCUS_GAIN -> _audioFocusGranted.value = true
+                    AudioManager.AUDIOFOCUS_LOSS,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+                    -> _audioFocusGranted.value = false
+                }
             }
-        }
-        .build()
+            .build()
+    }
 
     init {
-        currentJob = scope.collectTtsSpeaking(controller.isSpeaking) { speaking ->
-            if (speaking) {
-                _audioFocusGranted.value =
-                    audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            } else {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest)
-                _audioFocusGranted.value = false
+        if (requestAssistantAudioFocus) {
+            currentJob = scope.collectTtsSpeaking(controller.isSpeaking) { speaking ->
+                val focusRequest = audioFocusRequest ?: return@collectTtsSpeaking
+                if (speaking) {
+                    _audioFocusGranted.value =
+                        audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                } else {
+                    audioManager.abandonAudioFocusRequest(focusRequest)
+                    _audioFocusGranted.value = false
+                }
             }
         }
     }
@@ -226,7 +238,7 @@ private class CustomTtsStateImpl(
         currentJob?.cancel()
         currentJob = null
         controller.dispose()
-        audioManager.abandonAudioFocusRequest(audioFocusRequest)
+        audioFocusRequest?.let(audioManager::abandonAudioFocusRequest)
         _audioFocusGranted.value = false
         scope.cancel()
     }

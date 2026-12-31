@@ -115,6 +115,38 @@ class NotificationSilencePolicyTest {
     }
 
     @Test
+    fun explicitVisualHiddenStateSurvivesBindingAndMinimization() {
+        val coordinator = AssistantOverlayCoordinator { 100L }
+        val token = Any()
+
+        coordinator.onVoiceSessionShown(token)
+        coordinator.onVoiceSessionVisualChanged(token, visible = false)
+        coordinator.onVoiceSessionConversationBound(token, conversation)
+        assertFalse(coordinator.notificationPresence.value.visible)
+        assertFalse(coordinator.notificationPresence.value.visual)
+
+        coordinator.onVoiceSessionMinimizedChanged(token, minimized = true)
+        assertFalse(coordinator.notificationPresence.value.visible)
+        assertFalse(coordinator.notificationPresence.value.visual)
+    }
+
+    @Test
+    fun verifiedAudibilitySurvivesBindingAndMinimization() {
+        val coordinator = AssistantOverlayCoordinator { 100L }
+        val token = Any()
+
+        coordinator.onVoiceSessionShown(token)
+        coordinator.onVoiceSessionAudibilityChanged(token, systemAudible = true)
+        coordinator.onVoiceSessionConversationBound(token, conversation)
+        assertTrue(coordinator.notificationPresence.value.systemAudible)
+        assertTrue(coordinator.notificationPresence.value.ttsReachable)
+
+        coordinator.onVoiceSessionMinimizedChanged(token, minimized = true)
+        assertTrue(coordinator.notificationPresence.value.systemAudible)
+        assertTrue(coordinator.notificationPresence.value.ttsReachable)
+    }
+
+    @Test
     fun mutedZeroVolumeAndTtsErrorsAreNotSystemAudible() {
         val base = NotificationAudioState(
             speaking = true,

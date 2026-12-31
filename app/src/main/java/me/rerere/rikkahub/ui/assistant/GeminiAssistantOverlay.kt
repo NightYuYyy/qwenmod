@@ -147,7 +147,7 @@ internal fun GeminiAssistantOverlay(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val context = LocalContext.current
-    val tts = rememberCustomTtsState()
+    val tts = rememberCustomTtsState(requestAssistantAudioFocus = true)
     val speaking by tts.isSpeaking.collectAsStateWithLifecycle()
     val ttsError by tts.error.collectAsStateWithLifecycle()
     val playbackState by tts.playbackState.collectAsStateWithLifecycle()
