@@ -82,6 +82,7 @@ class AssistantOverlayCoordinator(
     /** Publish a verified system-audibility result for the currently attached voice session. */
     fun onVoiceSessionAudibilityChanged(sessionToken: Any, systemAudible: Boolean) {
         val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
+        if (_notificationPresence.value.systemAudible == systemAudible) return
         publishPresence(
             sessionToken = sessionToken,
             conversationId = session.conversationId,
