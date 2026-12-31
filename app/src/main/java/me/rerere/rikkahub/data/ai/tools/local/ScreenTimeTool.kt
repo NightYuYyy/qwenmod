@@ -104,9 +104,11 @@ internal fun buildScreenTimeTool(context: Context, eventBus: AppEventBus): Tool 
             endTime = endRaw?.let { raw -> parseUsageTime(raw, zone) } ?: now
             startTime = if (beginRaw != null) {
                 parseUsageTime(beginRaw, zone)
-            } else when (rangePreset) {
-                "week" -> now.minusDays(7)
-                else -> now.toLocalDate().atStartOfDay(zone)
+            } else {
+                when (rangePreset) {
+                    "week" -> now.minusDays(7)
+                    else -> now.toLocalDate().atStartOfDay(zone)
+                }
             }
         } catch (e: Exception) {
             val payload = buildJsonObject {
@@ -217,8 +219,8 @@ internal fun computeForegroundTime(
         when (event.eventType) {
             UsageEvents.Event.MOVE_TO_FOREGROUND -> {
                 if (event.packageName != currentPkg) {
-                    settle(event.timeStamp)         // 先结算上一个前台 App
-                    currentPkg = event.packageName  // 再开始为新 App 计时
+                    settle(event.timeStamp) // 先结算上一个前台 App
+                    currentPkg = event.packageName // 再开始为新 App 计时
                     currentStart = event.timeStamp
                 }
             }

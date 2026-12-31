@@ -35,7 +35,9 @@ class BehaviorDiaryTest {
     @Test
     fun noDataSummaryAndPromptStayExplicit() {
         val summary = BehaviorDiaryCalculator.summarize(
-            LocalDate.of(2026, 12, 31), emptyMap(), emptyList()
+            LocalDate.of(2026, 12, 31),
+            emptyMap(),
+            emptyList()
         )
         assertTrue(!summary.hasData)
         assertTrue(buildBehaviorDiaryPrompt(summary).contains("没有可用的手机使用数据"))
@@ -47,7 +49,7 @@ class BehaviorDiaryTest {
     @Test
     fun schedulerIsIdempotentForSameInstantAndMovesAfterDateChanges() {
         val zone = ZoneOffset.ofHours(8)
-        val now = Instant.parse("2026-12-31T21:00:00Z").toEpochMilli()
+        val now = Instant.parse("2026-12-31T13:00:00Z").toEpochMilli()
         val first = BehaviorDiaryScheduler.nextTriggerAt(now, 22 * 60 + 30, zone)
         val second = BehaviorDiaryScheduler.nextTriggerAt(now, 22 * 60 + 30, zone)
         assertEquals(first, second)

@@ -28,7 +28,9 @@ class BootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != Intent.ACTION_TIME_CHANGED &&
             action != Intent.ACTION_TIMEZONE_CHANGED
-        ) return
+        ) {
+            return
+        }
         // Daily behavior diary uses the same receiver lifecycle as reminders. A clock/timezone
         // change invalidates the next RTC trigger, so always re-plan from the current local time.
         runCatching { BehaviorDiaryScheduler.sync(context) }
