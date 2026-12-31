@@ -126,7 +126,7 @@ internal class FloatingBallGestureArbiter(
         data object Cancel : Effect
     }
 
-    fun press(target: FloatingBallTarget?, x: Float = 0f, y: Float = 0f): Effect {
+    fun press(target: FloatingBallTarget?, x: Float = 0f, y: Float = 0f): Boolean {
         if (phase in setOf(
                 FloatingBallPhase.SENT,
                 FloatingBallPhase.QUEUED,
@@ -139,12 +139,12 @@ internal class FloatingBallGestureArbiter(
             phase = FloatingBallPhase.IDLE
             this.target = null
         }
-        if (phase != FloatingBallPhase.IDLE) return Effect.None
+        if (phase != FloatingBallPhase.IDLE) return false
         this.target = target
         downX = x
         downY = y
         phase = FloatingBallPhase.ARMED
-        return Effect.None
+        return true
     }
 
     fun move(x: Float, y: Float): Effect {
@@ -301,39 +301,78 @@ internal class FloatingBallGestureArbiter(
 }
 
 internal class FloatingBallInterruptionController(
-    private val context: Context,
     private val scope: CoroutineScope,
-    private val settingsStore: SettingsStore,
-    private val httpClient: OkHttpClient,
-    private val chatService: ChatService,
     private val currentTarget: () -> FloatingBallTarget?,
     private val currentMode: () -> FloatingBallExecutionMode,
-    private val recordingLease: FloatingBallRecordingLease = DefaultFloatingBallRecordingLease(context),
-    private val saveDraft: suspend (Uuid, String) -> Boolean = { conversationId, text ->
-        chatService.saveFloatingDraft(conversationId, text)
-    },
-    private val isScreenInteractive: () -> Boolean = {
-        val keyguard = context.getSystemService(KeyguardManager::class.java)
-        val power = context.getSystemService(PowerManager::class.java)
-        keyguard?.isKeyguardLocked != true && power?.isInteractive != false
-    },
+    private val recordingLease: FloatingBallRecordingLease,
+    private val isScreenInteractive: () -> Boolean,
+    private val hasPermission: () -> Boolean,
+    private val createAsr: () -> ASRController?,
+    private val stopGeneration: suspend (Uuid) -> Unit,
+    private val enqueue: (Uuid, List<UIMessagePart>) -> InputAdmissionDecision,
+    private val saveDraft: suspend (Uuid, String) -> Boolean,
+    private val strings: (Int) -> String,
+    private val show: (Int) -> Unit,
+    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
 ) {
+    constructor(
+        context: Context,
+        scope: CoroutineScope,
+        settingsStore: SettingsStore,
+        httpClient: OkHttpClient,
+        chatService: ChatService,
+        currentTarget: () -> FloatingBallTarget?,
+        currentMode: () -> FloatingBallExecutionMode,
+    ) : this(
+        scope = scope,
+        currentTarget = currentTarget,
+        currentMode = currentMode,
+        recordingLease = DefaultFloatingBallRecordingLease(context),
+        isScreenInteractive = {
+            val keyguard = context.getSystemService(KeyguardManager::class.java)
+            val power = context.getSystemService(PowerManager::class.java)
+            keyguard?.isKeyguardLocked != true && power?.isInteractive != false
+        },
+        hasPermission = {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        },
+        createAsr = {
+            settingsStore.settingsFlow.value.getSelectedASRProvider()?.let { provider ->
+                createVoiceAsr(
+                    context,
+                    httpClient,
+                    provider,
+                    assistantSession = true,
+                    requestAudioFocus = false,
+                    audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                )
+            }
+        },
+        stopGeneration = chatService::stopGeneration,
+        enqueue = chatService::enqueueFloatingMessage,
+        saveDraft = chatService::saveFloatingDraft,
+        strings = context::getString,
+        show = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
+    )
+
     private val arbiter = FloatingBallGestureArbiter()
     private val mutableState = MutableStateFlow(FloatingBallInteractionState())
     val state: StateFlow<FloatingBallInteractionState> = mutableState.asStateFlow()
 
     private var recorder: ASRController? = null
+    private var stopRequested = false
+    private var startJob: Job? = null
     private var transcribeJob: Job? = null
     private var confirmationJob: Job? = null
     private var clearJob: Job? = null
     private var generation = 0L
 
     fun onPointerDown(x: Float = 0f, y: Float = 0f) {
-        clearJob?.cancel()
-        if (arbiter.phase() != FloatingBallPhase.IDLE) return
-        generation++
         val target = currentTarget()
-        arbiter.press(target, x, y)
+        if (!arbiter.press(target, x, y)) return
+        clearJob?.cancel()
+        generation++
         mutableState.value = FloatingBallInteractionState(
             phase = FloatingBallPhase.ARMED,
             mode = target?.mode ?: FloatingBallExecutionMode.NONE,
@@ -342,9 +381,12 @@ internal class FloatingBallInterruptionController(
     }
 
     fun onPointerMove(x: Float, y: Float) = apply(arbiter.move(x, y))
+
     fun onPointerUp(): Boolean {
+        val dragging = arbiter.phase() == FloatingBallPhase.DRAGGING
         val effect = arbiter.release()
         apply(effect)
+        if (dragging || effect == FloatingBallGestureArbiter.Effect.Tap) resetState()
         return effect == FloatingBallGestureArbiter.Effect.Tap
     }
 
@@ -369,7 +411,7 @@ internal class FloatingBallInterruptionController(
         if (!isScreenInteractive()) {
             mutableState.value = mutableState.value.copy(
                 phase = FloatingBallPhase.ERROR,
-                message = context.getString(R.string.floating_ball_screen_locked),
+                message = strings(R.string.floating_ball_screen_locked),
             )
             arbiter.confirmCancelled()
             show(R.string.floating_ball_screen_locked)
@@ -399,9 +441,7 @@ internal class FloatingBallInterruptionController(
 
     fun cleanup(releaseRecordingService: Boolean = true) {
         generation++
-        clearJob?.cancel()
         confirmationJob?.cancel()
-        transcribeJob?.cancel()
         cancelRecorder(releaseRecordingService)
         arbiter.confirmCancelled()
         resetState()
@@ -412,21 +452,20 @@ internal class FloatingBallInterruptionController(
             FloatingBallGestureArbiter.Effect.None,
             FloatingBallGestureArbiter.Effect.Tap -> Unit
             FloatingBallGestureArbiter.Effect.Drag -> {
-                cancelRecorder()
                 mutableState.value = FloatingBallInteractionState(phase = FloatingBallPhase.DRAGGING)
             }
             FloatingBallGestureArbiter.Effect.CancelPending -> {
                 mutableState.value = mutableState.value.copy(
                     phase = FloatingBallPhase.CANCEL_PENDING,
                     cancelPending = true,
-                    message = context.getString(R.string.floating_ball_release_to_cancel),
+                    message = strings(R.string.floating_ball_release_to_cancel),
                 )
             }
             FloatingBallGestureArbiter.Effect.ResumeRecording -> {
                 mutableState.value = mutableState.value.copy(
                     phase = FloatingBallPhase.RECORDING,
                     cancelPending = false,
-                    message = context.getString(R.string.floating_ball_recording),
+                    message = strings(R.string.floating_ball_recording),
                 )
             }
             FloatingBallGestureArbiter.Effect.Prompt -> {
@@ -436,10 +475,10 @@ internal class FloatingBallInterruptionController(
             }
             is FloatingBallGestureArbiter.Effect.Record -> startRecording(effect.target)
             is FloatingBallGestureArbiter.Effect.Stop -> {
-                scope.launch { chatService.stopGeneration(effect.target.conversationId) }
+                scope.launch { stopGeneration(effect.target.conversationId) }
                 mutableState.value = mutableState.value.copy(
                     phase = FloatingBallPhase.SENT,
-                    message = context.getString(R.string.floating_ball_stopped),
+                    message = strings(R.string.floating_ball_stopped),
                 )
                 show(R.string.floating_ball_stopped)
                 scheduleClear()
@@ -451,7 +490,7 @@ internal class FloatingBallInterruptionController(
                 mutableState.value = mutableState.value.copy(
                     phase = FloatingBallPhase.CANCELLED,
                     cancelPending = false,
-                    message = context.getString(R.string.floating_ball_cancelled),
+                    message = strings(R.string.floating_ball_cancelled),
                 )
                 show(R.string.floating_ball_cancelled)
                 scheduleClear()
@@ -461,7 +500,7 @@ internal class FloatingBallInterruptionController(
                 confirmationJob?.cancel()
                 mutableState.value = FloatingBallInteractionState(
                     phase = FloatingBallPhase.CANCELLED,
-                    message = context.getString(R.string.floating_ball_mode_changed),
+                    message = strings(R.string.floating_ball_mode_changed),
                 )
                 show(R.string.floating_ball_mode_changed)
                 scheduleClear()
@@ -473,9 +512,8 @@ internal class FloatingBallInterruptionController(
         clearJob?.cancel()
         if (recorder != null || transcribeJob?.isActive == true) return
         val capturedGeneration = generation
-        scope.launch {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
-                PackageManager.PERMISSION_GRANTED) {
+        startJob = scope.launch {
+            if (!hasPermission()) {
                 if (capturedGeneration == generation && arbiter.phase() == FloatingBallPhase.RECORDING) {
                     failRecording(R.string.floating_ball_mic_permission)
                 }
@@ -495,33 +533,23 @@ internal class FloatingBallInterruptionController(
                 return@launch
             }
 
-            val provider = settingsStore.settingsFlow.value.getSelectedASRProvider()
-            if (provider == null) {
+            val asr = runCatching { createAsr() }.getOrElse {
+                recordingLease.release()
+                failRecording(R.string.floating_ball_asr_failed)
+                return@launch
+            } ?: run {
                 recordingLease.release()
                 failRecording(R.string.floating_ball_asr_setup)
                 return@launch
             }
-            val asr = runCatching {
-                createVoiceAsr(
-                    context,
-                    httpClient,
-                    provider,
-                    assistantSession = true,
-                    requestAudioFocus = false,
-                    audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                )
-            }.getOrElse {
-                recordingLease.release()
-                failRecording(R.string.floating_ball_asr_failed)
-                return@launch
-            }
             recorder = asr
+            stopRequested = false
             mutableState.value = mutableState.value.copy(
                 phase = FloatingBallPhase.RECORDING,
                 mode = target.mode,
                 conversationId = target.conversationId,
                 transcript = "",
-                message = context.getString(R.string.floating_ball_recording),
+                message = strings(R.string.floating_ball_recording),
                 cancelPending = false,
             )
             try {
@@ -530,6 +558,7 @@ internal class FloatingBallInterruptionController(
                 // TTS playback first to prevent its own speech from entering the microphone.
                 TtsPlaybackInterlock.stopPlayback()
                 asr.start { text ->
+                    if (recorder !== asr) return@start
                     if (arbiter.phase() == FloatingBallPhase.RECORDING ||
                         arbiter.phase() == FloatingBallPhase.CANCEL_PENDING) {
                         mutableState.value = mutableState.value.copy(transcript = text)
@@ -547,33 +576,38 @@ internal class FloatingBallInterruptionController(
     private fun finishRecording(target: FloatingBallTarget) {
         if (transcribeJob?.isActive == true) return
         val asr = recorder ?: run {
+            startJob?.cancel()
             arbiter.confirmCancelled()
             resetState()
             return
         }
         mutableState.value = mutableState.value.copy(
             phase = FloatingBallPhase.TRANSCRIBING,
-            message = context.getString(R.string.floating_ball_transcribing),
+            message = strings(R.string.floating_ball_transcribing),
             cancelPending = false,
         )
         val capturedGeneration = generation
         transcribeJob = scope.launch {
             val beforeStop = mutableState.value.transcript
             val current = runCatching {
+                stopRequested = true
                 asr.stop()
                 withTimeoutOrNull(15_000L) {
                     asr.state.first { it.voiceTurn.isComplete || it.errorMessage != null }
                 }
             }.getOrNull()
+            // Cancellation already disposed this recorder and may have started another one.
+            if (recorder !== asr) return@launch
             val providerError = current?.errorMessage
             val finalText = current?.let(::floatingBallCompletedText).orEmpty()
-            val partialText = current?.transcript.orEmpty().trim().ifEmpty { beforeStop.trim() }
+            val partialText = (current ?: asr.state.value).transcript.trim().ifEmpty { beforeStop.trim() }
             runCatching { asr.dispose() }
             recorder = null
             recordingLease.release()
             if (capturedGeneration != generation || arbiter.phase() != FloatingBallPhase.TRANSCRIBING) return@launch
             if (providerError != null || current == null || finalText.isBlank()) {
                 if (partialText.isNotBlank()) {
+                    mutableState.value = mutableState.value.copy(transcript = partialText)
                     val saved = persistDraft(target.conversationId, partialText)
                     if (!saved) {
                         failRecording(
@@ -599,7 +633,7 @@ internal class FloatingBallInterruptionController(
                 phase = FloatingBallPhase.CONFIRMING,
                 finalText = finalText,
                 remainingMillis = timeout,
-                message = context.getString(R.string.floating_ball_confirmation),
+                message = strings(R.string.floating_ball_confirmation),
             )
             confirmationJob?.cancel()
             confirmationJob = launchConfirmation(target, finalText, timeout, capturedGeneration)
@@ -608,9 +642,9 @@ internal class FloatingBallInterruptionController(
 
     private fun launchConfirmation(target: FloatingBallTarget, text: String, timeout: Long, capturedGeneration: Long) =
         scope.launch {
-            val started = SystemClock.elapsedRealtime()
+            val started = elapsedRealtime()
             while (arbiter.isConfirming() && capturedGeneration == generation) {
-                val remaining = timeout - (SystemClock.elapsedRealtime() - started)
+                val remaining = timeout - (elapsedRealtime() - started)
                 if (remaining <= 0L) break
                 mutableState.value = mutableState.value.copy(remainingMillis = remaining)
                 delay(min(100L, remaining))
@@ -621,7 +655,7 @@ internal class FloatingBallInterruptionController(
                     arbiter.confirmCancelled()
                     mutableState.value = FloatingBallInteractionState(
                         phase = FloatingBallPhase.CANCELLED,
-                        message = context.getString(R.string.floating_ball_mode_changed),
+                        message = strings(R.string.floating_ball_mode_changed),
                     )
                     show(R.string.floating_ball_mode_changed)
                     scheduleClear()
@@ -633,7 +667,7 @@ internal class FloatingBallInterruptionController(
                 )
                 FloatingBallExecutionMode.VIRTUAL_SCREEN -> {
                     val decision = try {
-                        chatService.enqueueFloatingMessage(target.conversationId, listOf(UIMessagePart.Text(text)))
+                        enqueue(target.conversationId, listOf(UIMessagePart.Text(text)))
                     } catch (_: Throwable) {
                         saveDraftAndShow(target, text, R.string.floating_ball_send_failed)
                         return@launch
@@ -646,7 +680,7 @@ internal class FloatingBallInterruptionController(
                                 mode = target.mode,
                                 conversationId = target.conversationId,
                                 finalText = text,
-                                message = context.getString(R.string.floating_ball_sent),
+                                message = strings(R.string.floating_ball_sent),
                             )
                             show(R.string.floating_ball_sent)
                             scheduleClear()
@@ -658,7 +692,7 @@ internal class FloatingBallInterruptionController(
                                 mode = target.mode,
                                 conversationId = target.conversationId,
                                 finalText = text,
-                                message = context.getString(R.string.floating_ball_queued),
+                                message = strings(R.string.floating_ball_queued),
                             )
                             show(R.string.floating_ball_queued)
                             scheduleClear()
@@ -682,7 +716,7 @@ internal class FloatingBallInterruptionController(
                 mode = target.mode,
                 conversationId = target.conversationId,
                 finalText = text,
-                message = context.getString(R.string.floating_ball_draft_save_failed),
+                message = strings(R.string.floating_ball_draft_save_failed),
             )
             show(R.string.floating_ball_draft_save_failed)
             return
@@ -693,7 +727,7 @@ internal class FloatingBallInterruptionController(
             mode = target.mode,
             conversationId = target.conversationId,
             finalText = text,
-            message = context.getString(messageRes),
+            message = strings(messageRes),
         )
         show(messageRes)
         scheduleClear()
@@ -705,7 +739,7 @@ internal class FloatingBallInterruptionController(
             phase = FloatingBallPhase.ERROR,
             finalText = retainText ?: mutableState.value.finalText,
             transcript = retainText ?: mutableState.value.transcript,
-            message = context.getString(messageRes),
+            message = strings(messageRes),
             cancelPending = false,
         )
         show(messageRes)
@@ -721,23 +755,26 @@ internal class FloatingBallInterruptionController(
     }
 
     private fun cancelRecorder(releaseRecordingService: Boolean = true) {
+        startJob?.cancel()
+        startJob = null
         transcribeJob?.cancel()
         transcribeJob = null
-        recorder?.let { asr ->
-            runCatching { asr.stop() }
-            runCatching { asr.dispose() }
-        }
+        val asr = recorder ?: return
         recorder = null
+        // During finalization stop() has already flushed the provider's last audio frame.
+        if (!stopRequested) runCatching { asr.stop() }
+        runCatching { asr.dispose() }
         if (releaseRecordingService) recordingLease.release()
     }
 
     private fun scheduleClear() {
         clearJob?.cancel()
         val capturedGeneration = generation
-        val capturedPhase = arbiter.phase()
+        // Releasing a long press resets the gesture before its feedback has finished displaying.
+        val capturedPhase = mutableState.value.phase
         clearJob = scope.launch {
             delay(700L)
-            if (floatingBallClearIsCurrent(capturedGeneration, generation, capturedPhase, arbiter.phase())) {
+            if (floatingBallClearIsCurrent(capturedGeneration, generation, capturedPhase, mutableState.value.phase)) {
                 arbiter.confirmCancelled()
                 mutableState.value = FloatingBallInteractionState()
             }
@@ -747,9 +784,5 @@ internal class FloatingBallInterruptionController(
     private fun resetState() {
         clearJob?.cancel()
         mutableState.value = FloatingBallInteractionState()
-    }
-
-    private fun show(message: Int) {
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 }

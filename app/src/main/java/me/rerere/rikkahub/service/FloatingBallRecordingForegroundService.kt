@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
@@ -26,12 +27,25 @@ internal class FloatingBallForegroundStartHandshake {
     fun register(token: String): CompletableDeferred<Boolean> =
         CompletableDeferred<Boolean>().also { pending[token] = it }
 
-    fun complete(token: String?, enteredForeground: Boolean) {
-        if (token != null) pending.remove(token)?.complete(enteredForeground)
-    }
+    fun complete(token: String?, enteredForeground: Boolean): Boolean =
+        token != null && pending.remove(token)?.complete(enteredForeground) == true
 
-    fun remove(token: String) {
-        pending.remove(token)
+    suspend fun acquire(start: (String) -> Unit, release: () -> Unit): Boolean {
+        val token = UUID.randomUUID().toString()
+        val result = register(token)
+        try {
+            start(token)
+            return withTimeoutOrNull(START_HANDSHAKE_TIMEOUT_MILLIS) { result.await() } ?: run {
+                // A late service callback must not leave an orphaned foreground notification.
+                release()
+                false
+            }
+        } catch (error: CancellationException) {
+            release()
+            throw error
+        } finally {
+            pending.remove(token)
+        }
     }
 }
 
@@ -52,10 +66,8 @@ class FloatingBallRecordingForegroundService : Service() {
             cleanup = callback
         }
 
-        suspend fun acquire(context: Context): Boolean {
-            val token = UUID.randomUUID().toString()
-            val result = startHandshake.register(token)
-            return try {
+        suspend fun acquire(context: Context): Boolean = startHandshake.acquire(
+            start = { token ->
                 runCatching {
                     ContextCompat.startForegroundService(
                         context,
@@ -67,18 +79,9 @@ class FloatingBallRecordingForegroundService : Service() {
                     Log.e(TAG, "Unable to start microphone foreground service", it)
                     startHandshake.complete(token, false)
                 }
-                val enteredForeground = withTimeoutOrNull(START_HANDSHAKE_TIMEOUT_MILLIS) { result.await() }
-                if (enteredForeground == null) {
-                    // A late service callback must not leave an orphaned foreground notification.
-                    release(context)
-                    false
-                } else {
-                    enteredForeground
-                }
-            } finally {
-                startHandshake.remove(token)
-            }
-        }
+            },
+            release = { release(context) },
+        )
 
         fun release(context: Context) {
             runCatching {
@@ -104,7 +107,9 @@ class FloatingBallRecordingForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        cleanup?.invoke()
+        // ACTION_STOP already released capture. Its later destruction must not cancel confirmation
+        // or draft persistence, and a rejected start must report its own admission error.
+        if (foreground) cleanup?.invoke()
         stopService()
         super.onDestroy()
     }

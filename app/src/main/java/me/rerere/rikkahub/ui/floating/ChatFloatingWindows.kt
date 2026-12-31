@@ -75,6 +75,19 @@ private const val PANEL_TAG = "chat_floating_panel"
 private const val INTERACTION_TAG = "chat_floating_interaction"
 private const val PANEL_TOP_OFFSET_DP = 8f
 
+internal inline fun renderFloatingBallInteraction(
+    phase: FloatingBallPhase,
+    permitted: Boolean,
+    dispose: () -> Unit,
+    ensureWindow: (visible: Boolean) -> Unit,
+) {
+    if (phase == FloatingBallPhase.IDLE || !permitted) {
+        dispose()
+        return
+    }
+    ensureWindow(phase != FloatingBallPhase.ARMED && phase != FloatingBallPhase.DRAGGING)
+}
+
 /**
  * 把 [ChatFloatingTracker] 的结果显示成系统悬浮窗：收起时是贴边的小图标，展开是固定在顶部的面板。
  * 两个窗口共用这里汇总的一份 [FloatingChatUiState]。FloatingX 只能在主线程操作，协程都跑在 AppScope 上。
@@ -205,19 +218,11 @@ class ChatFloatingWindows(
     }
 
     private fun renderInteraction(phase: FloatingBallPhase) {
-        if (!FxPermission.isGranted(context)) {
-            disposeInteraction()
-            return
+        renderFloatingBallInteraction(phase, FxPermission.isGranted(context), ::disposeInteraction) { visible ->
+            val control = interaction ?: installInteraction().also { interaction = it }
+            positionInteraction()
+            if (visible) control.show() else control.hide()
         }
-        if (phase == FloatingBallPhase.IDLE) {
-            disposeInteraction()
-            return
-        }
-        val visible = phase != FloatingBallPhase.IDLE && phase != FloatingBallPhase.ARMED &&
-            phase != FloatingBallPhase.DRAGGING
-        val control = interaction ?: installInteraction().also { interaction = it }
-        positionInteraction()
-        if (visible) control.show() else control.hide()
     }
 
     private fun disposeInteraction() {
