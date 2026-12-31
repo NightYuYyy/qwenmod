@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -62,6 +63,7 @@ import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachIndexed
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -78,6 +80,9 @@ import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.workspace.WorkspaceFileDelivery
+import me.rerere.rikkahub.data.workspace.WorkspaceFileReferences
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
@@ -101,6 +106,7 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalWorkspaceId
+import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
 import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
 import me.rerere.rikkahub.utils.JsonInstant
@@ -109,6 +115,8 @@ import me.rerere.rikkahub.utils.urlDecode
 import me.rerere.ui.charts.ChartCard
 import me.rerere.ui.charts.ChartSpec
 import me.rerere.ui.webview.WebViewContentCache
+import me.rerere.ui.toast.ToastType
+import org.koin.compose.koinInject
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -326,6 +334,11 @@ private fun MessagePartsBlock(
 ) {
     val context = LocalContext.current
     val navController = LocalNavController.current
+    val toaster = LocalToaster.current
+    val scope = rememberCoroutineScope()
+    val workspaceRepository: WorkspaceRepository = koinInject()
+    val workspaceDelivery = remember(workspaceRepository) { WorkspaceFileDelivery(workspaceRepository) }
+    val workspaceId = assistant?.workspaceId?.toString()
     // 消息输出HapticFeedback
     val hapticFeedback = LocalHapticFeedback.current
     val settings = LocalSettings.current
@@ -347,6 +360,35 @@ private fun MessagePartsBlock(
                             return@handler
                         }
                     }
+                }
+            }
+        }
+    }
+    val handleLinkClick: (String) -> Unit = remember(workspaceId, workspaceDelivery, context, toaster) {
+        {
+            url ->
+            scope.launch {
+                try {
+                    val layout = workspaceId?.let { workspaceRepository.layout(it) }
+                    val path = WorkspaceFileReferences.resolve(url, layout)
+                    if (path == null) {
+                        if (WorkspaceFileReferences.isWorkspaceLike(url)) {
+                            toaster.show("Workspace is not bound or the path is unavailable", type = ToastType.Error)
+                        } else {
+                            context.openUrl(url)
+                        }
+                        return@launch
+                    }
+                    val id = workspaceId ?: run {
+                        toaster.show("Workspace is not bound", type = ToastType.Error)
+                        return@launch
+                    }
+                    workspaceDelivery.open(context, id, path)
+                } catch (error: Exception) {
+                    toaster.show(
+                        error.message?.takeIf { it.isNotBlank() } ?: "Unable to open workspace file",
+                        type = ToastType.Error,
+                    )
                 }
             }
         }
@@ -491,6 +533,7 @@ private fun MessagePartsBlock(
                             CardMessagePieces(
                                 pieces = cardPieces,
                                 onClickCitation = handleClickCitation,
+                                onLinkClick = handleLinkClick,
                             )
                         }
                         val textContent = @Composable {
@@ -509,7 +552,8 @@ private fun MessagePartsBlock(
                                     } else {
                                         MarkdownBlock(
                                             content = processedContent,
-                                            onClickCitation = handleClickCitation
+                                            onClickCitation = handleClickCitation,
+                                            onLinkClick = handleLinkClick,
                                         )
                                     }
                                 }
@@ -553,6 +597,7 @@ private fun MessagePartsBlock(
                                                             content = paragraph,
                                                             streaming = paragraphStreaming,
                                                             onClickCitation = handleClickCitation,
+                                                            onLinkClick = handleLinkClick,
                                                         )
                                                     }
                                                 }
@@ -567,6 +612,7 @@ private fun MessagePartsBlock(
                                             content = processedContent,
                                             streaming = streamingText,
                                             onClickCitation = handleClickCitation,
+                                            onLinkClick = handleLinkClick,
                                             modifier = if (streamingText || hasInlinePreview) {
                                                 Modifier
                                             } else {
@@ -678,6 +724,7 @@ private val BubblePressedCorner = 12.dp
 private fun CardMessagePieces(
     pieces: List<MessagePiece>,
     onClickCitation: (String) -> Unit,
+    onLinkClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -691,6 +738,7 @@ private fun CardMessagePieces(
                         MarkdownBlock(
                             content = piece.content,
                             onClickCitation = onClickCitation,
+                            onLinkClick = onLinkClick,
                         )
                     }
                     is MessagePiece.HtmlCard -> HtmlCardBlock(

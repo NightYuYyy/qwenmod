@@ -75,6 +75,8 @@ data class WorkspaceLayout(
     val writableRoots: List<String>,
     /** AI 写入时需要审批的挂载目录; 嵌套在 [writableRoots] 里时以更深的那一层为准 */
     val approvalRoots: List<String> = emptyList(),
+    /** All mounted roots that can be read through this workspace backend. */
+    val boundRoots: List<String> = emptyList(),
     /** 本地 PRoot 工作区的软链解析器, 让审批判定按 PRoot 内真实落点走; 其他环境为 null */
     val pathResolver: WorkspacePathResolver? = null,
 ) {

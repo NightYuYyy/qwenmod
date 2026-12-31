@@ -228,6 +228,7 @@ class SshWorkspaceBackend(
             return WorkspaceLayout(
                 workspaceDir = workspaceDir,
                 writableRoots = listOf(workspaceDir, "/tmp"),
+                boundRoots = listOf(workspaceDir),
             )
         }
     }

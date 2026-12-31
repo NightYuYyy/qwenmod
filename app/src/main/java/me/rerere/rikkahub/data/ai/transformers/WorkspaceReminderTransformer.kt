@@ -293,6 +293,9 @@ internal fun buildSshWorkspacePrompt(
     )
     appendLine("  - `workspace_shell`: run shell commands on the remote machine (defaults to the workspace directory).")
     appendLine(
+        "- When delivering a generated file, include a Markdown link using its absolute path, such as `[report.csv](sandbox:${layout.workspaceDir}/report.csv)`."
+    )
+    appendLine(
         "- Obsidian vault configuration directories (`.obsidian/`) are write-protected: never create, modify, or delete files inside any `.obsidian/` path."
     )
     appendLine(
