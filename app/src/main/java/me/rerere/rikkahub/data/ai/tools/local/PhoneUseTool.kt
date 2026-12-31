@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai.tools.local
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -38,6 +39,7 @@ import me.rerere.rikkahub.phoneuse.PhoneStroke
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 
 const val PHONE_USE_TOOL_NAME = "phone_use"
+private const val PHONE_USE_POLICY_TAG = "PhoneUsePolicy"
 
 // 坐标统一用 0-1000 的网格：截图发给模型前会被缩放，像素坐标对不上
 private const val GRID = 1000
@@ -216,6 +218,9 @@ internal fun buildPhoneUseTool(
                 required = listOf("action"),
             )
         },
+        // Only explicitly read-only actions can run without a host approval card.
+        // Unknown actions stay fail-closed and are rejected again at execution time.
+        needsApproval = { args -> classifyPhoneUseAction(args).needsHostApproval },
         execute = { session.execute(it.jsonObject) },
     )
 }
@@ -250,6 +255,19 @@ private class PhoneUseSession(
     // 元素编号和坐标换算都以模型最后看到的那份为准
     private var lastScreen: PhoneScreen? = null
 
+    private fun hardHandBack(
+        decision: PhoneUsePolicyDecision,
+        action: String? = null,
+        controller: PhoneController? = null,
+    ): List<UIMessagePart> {
+        val code = decision.reason?.name?.lowercase() ?: "unknown_action"
+        val app = controller?.let { runCatching { it.visiblePackages().firstOrNull() }.getOrNull() }
+        Log.i(PHONE_USE_POLICY_TAG, "phone_use hand_back code=$code action=${action ?: "unknown"} app=${app ?: "unknown"}")
+        return text(
+            "Phone Use stopped for your safety. Complete this step yourself on the phone, then ask me to observe the screen again."
+        )
+    }
+
     private suspend fun awaitController(): PhoneController {
         check(isCheckedInSystem()) {
             "Phone Use is not enabled. Ask the user to turn on \"千问大小姐 Phone Use\" in the system accessibility settings."
@@ -263,13 +281,26 @@ private class PhoneUseSession(
     }
 
     suspend fun execute(params: JsonObject): List<UIMessagePart> = mutex.withLock {
+        val actionDecision = classifyPhoneUseAction(params)
+        if (actionDecision.mustHandBack) {
+            return@withLock hardHandBack(actionDecision)
+        }
         // 开启工具时已经要求过，这里防的是之后又把悬浮窗或它的权限关掉
         check(isFloatingWindowOn()) {
             "The background floating window is turned off, so the user cannot watch or stop you. " +
                 "Ask them to turn it on in Settings > Notifications (and grant the overlay permission) first."
         }
         val controller = manager.controller.value ?: awaitController()
-        when (val action = params.string("action") ?: error("action is required")) {
+        val action = params.string("action") ?: return@withLock hardHandBack(
+            PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN),
+        )
+        // Re-read the screen after approval and immediately before every side-effecting action.
+        // This prevents a stale ordinary approval from authorizing a sensitive screen.
+        val requestDecision = classifyPhoneUseRequest(params, capture(controller))
+        if (requestDecision.mustHandBack) {
+            return@withLock hardHandBack(requestDecision, action, controller)
+        }
+        when (action) {
             "list_apps" -> text(
                 controller.listApps()
                     .joinToString("\n") { "${it.label} (${it.packageName})" }

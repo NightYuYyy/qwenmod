@@ -59,6 +59,31 @@ class PhoneUseToolTest {
     }
 
     @Test
+    fun `read only actions skip approval while ordinary actions require it`() {
+        assertFalse(tool.needsApproval(buildJsonObject { put("action", "observe") }))
+        assertTrue(tool.needsApproval(buildJsonObject { put("action", "tap") }))
+        assertFalse(tool.needsApproval(buildJsonObject { put("action", "unknown") }))
+    }
+
+    @Test
+    fun `approved tap is hard handed back on a password screen`() = runTest {
+        manager.attach(controller)
+        controller.extraElements = listOf(
+            PhoneElement(
+                index = 3, className = "EditText", label = "Password", resourceId = "password",
+                left = 0, top = 0, right = 100, bottom = 100, clickable = false, editable = true,
+                scrollable = false, checked = null, focused = true, password = true, inputType = "password",
+            ),
+        )
+        val output = call {
+            put("action", "tap")
+            put("element", 0)
+        }
+        assertTrue(output.contains("stopped for your safety"))
+        assertTrue(controller.gestures.isEmpty())
+    }
+
+    @Test
     fun `explains a service stopped by the system while still checked in settings`() = runTest {
         checkedInSystem = true
         val error = runCatching { call { put("action", "observe") } }.exceptionOrNull()
