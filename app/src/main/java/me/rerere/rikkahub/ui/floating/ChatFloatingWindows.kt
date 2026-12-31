@@ -189,10 +189,9 @@ class ChatFloatingWindows(
         if (expanded == null || !FxPermission.isGranted(context)) {
             bubble?.cancel()
             panel?.cancel()
-            interaction?.cancel()
             bubble = null
             panel = null
-            interaction = null
+            disposeInteraction()
             return
         }
         val bubble = bubble ?: installBubble().also { bubble = it }
@@ -207,8 +206,11 @@ class ChatFloatingWindows(
 
     private fun renderInteraction(phase: FloatingBallPhase) {
         if (!FxPermission.isGranted(context)) {
-            interaction?.cancel()
-            interaction = null
+            disposeInteraction()
+            return
+        }
+        if (phase == FloatingBallPhase.IDLE) {
+            disposeInteraction()
             return
         }
         val visible = phase != FloatingBallPhase.IDLE && phase != FloatingBallPhase.ARMED &&
@@ -216,6 +218,11 @@ class ChatFloatingWindows(
         val control = interaction ?: installInteraction().also { interaction = it }
         positionInteraction()
         if (visible) control.show() else control.hide()
+    }
+
+    private fun disposeInteraction() {
+        interaction?.cancel()
+        interaction = null
     }
 
     private fun positionInteraction() {
@@ -239,13 +246,16 @@ class ChatFloatingWindows(
                         onPointerUp = interruption::onPointerUp,
                         onPointerCancel = interruption::onPointerCancel,
                         onDragStart = interruption::onDragStart,
+                        onLongPress = interruption::onLongPress,
                     )
                 }
             }
             anchor(FxGravity.CENTER_END, dy = -dp(96f))
             margin(left = dp(8f), right = dp(8f))
             adsorb(FxAdsorb.horizontal())
-            gesture(FxGesture(click = true, longPress = true, drag = FxDrag.IMMEDIATE, longPressTimeout = 400L))
+            // Tap is dispatched by the pointer arbiter after it has ruled out drag and long-press.
+            // FloatingX still owns window dragging and supplies a backup long-press callback.
+            gesture(FxGesture(click = false, longPress = true, drag = FxDrag.IMMEDIATE, longPressTimeout = 400L))
             persist(FxSpStorage(context))
             animation(FxAnimations.scale())
             systemHost(context) { permission(FxPermissionStrategy.skip()) }

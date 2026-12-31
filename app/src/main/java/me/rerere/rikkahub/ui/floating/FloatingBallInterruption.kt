@@ -9,6 +9,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -308,7 +309,7 @@ internal class FloatingBallInterruptionController(
     private val currentTarget: () -> FloatingBallTarget?,
     private val currentMode: () -> FloatingBallExecutionMode,
     private val recordingLease: FloatingBallRecordingLease = DefaultFloatingBallRecordingLease(context),
-    private val saveDraft: suspend (Uuid, String) -> Unit = { conversationId, text ->
+    private val saveDraft: suspend (Uuid, String) -> Boolean = { conversationId, text ->
         chatService.saveFloatingDraft(conversationId, text)
     },
     private val isScreenInteractive: () -> Boolean = {
@@ -341,7 +342,11 @@ internal class FloatingBallInterruptionController(
     }
 
     fun onPointerMove(x: Float, y: Float) = apply(arbiter.move(x, y))
-    fun onPointerUp() = apply(arbiter.release())
+    fun onPointerUp(): Boolean {
+        val effect = arbiter.release()
+        apply(effect)
+        return effect == FloatingBallGestureArbiter.Effect.Tap
+    }
 
     fun onPointerCancel() {
         when (arbiter.phase()) {
@@ -360,6 +365,7 @@ internal class FloatingBallInterruptionController(
     fun onDragStart() = apply(arbiter.dragStart())
 
     fun onLongPress() {
+        if (arbiter.phase() != FloatingBallPhase.ARMED) return
         if (!isScreenInteractive()) {
             mutableState.value = mutableState.value.copy(
                 phase = FloatingBallPhase.ERROR,
@@ -567,13 +573,24 @@ internal class FloatingBallInterruptionController(
             recordingLease.release()
             if (capturedGeneration != generation || arbiter.phase() != FloatingBallPhase.TRANSCRIBING) return@launch
             if (providerError != null || current == null || finalText.isBlank()) {
-                if (partialText.isNotBlank()) scope.launch { saveDraft(target.conversationId, partialText) }
-                failRecording(if (providerError !=
-                    null) {
-                    R.string.floating_ball_asr_failed
-                } else {
-                    R.string.floating_ball_asr_timeout
-                })
+                if (partialText.isNotBlank()) {
+                    val saved = persistDraft(target.conversationId, partialText)
+                    if (!saved) {
+                        failRecording(
+                            R.string.floating_ball_draft_save_failed,
+                            retainText = partialText,
+                            clear = false,
+                        )
+                        return@launch
+                    }
+                }
+                failRecording(
+                    if (providerError != null) {
+                        R.string.floating_ball_asr_failed
+                    } else {
+                        R.string.floating_ball_asr_timeout
+                    },
+                )
                 return@launch
             }
             arbiter.beginConfirming()
@@ -615,9 +632,9 @@ internal class FloatingBallInterruptionController(
                     R.string.floating_ball_task_ended_draft
                 )
                 FloatingBallExecutionMode.VIRTUAL_SCREEN -> {
-                    val decision = runCatching {
+                    val decision = try {
                         chatService.enqueueFloatingMessage(target.conversationId, listOf(UIMessagePart.Text(text)))
-                    }.getOrElse {
+                    } catch (_: Throwable) {
                         saveDraftAndShow(target, text, R.string.floating_ball_send_failed)
                         return@launch
                     }
@@ -656,7 +673,20 @@ internal class FloatingBallInterruptionController(
             }
         }
 
-    private fun saveDraftAndShow(target: FloatingBallTarget, text: String, messageRes: Int) {
+    private suspend fun saveDraftAndShow(target: FloatingBallTarget, text: String, messageRes: Int) {
+        val saved = persistDraft(target.conversationId, text)
+        if (!saved) {
+            arbiter.confirmCancelled()
+            mutableState.value = FloatingBallInteractionState(
+                phase = FloatingBallPhase.ERROR,
+                mode = target.mode,
+                conversationId = target.conversationId,
+                finalText = text,
+                message = context.getString(R.string.floating_ball_draft_save_failed),
+            )
+            show(R.string.floating_ball_draft_save_failed)
+            return
+        }
         arbiter.confirmDrafted()
         mutableState.value = FloatingBallInteractionState(
             phase = FloatingBallPhase.DRAFTED,
@@ -665,20 +695,29 @@ internal class FloatingBallInterruptionController(
             finalText = text,
             message = context.getString(messageRes),
         )
-        scope.launch { saveDraft(target.conversationId, text) }
         show(messageRes)
         scheduleClear()
     }
 
-    private fun failRecording(messageRes: Int) {
+    private fun failRecording(messageRes: Int, retainText: String? = null, clear: Boolean = true) {
         arbiter.confirmCancelled()
         mutableState.value = mutableState.value.copy(
             phase = FloatingBallPhase.ERROR,
+            finalText = retainText ?: mutableState.value.finalText,
+            transcript = retainText ?: mutableState.value.transcript,
             message = context.getString(messageRes),
             cancelPending = false,
         )
         show(messageRes)
-        scheduleClear()
+        if (clear) scheduleClear()
+    }
+
+    private suspend fun persistDraft(conversationId: Uuid, text: String): Boolean = try {
+        saveDraft(conversationId, text)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Throwable) {
+        false
     }
 
     private fun cancelRecorder(releaseRecordingService: Boolean = true) {

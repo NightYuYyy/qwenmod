@@ -1913,6 +1913,7 @@
   <string name="floating_ball_rejected">Could not send. Kept in the conversation draft.</string>
   <string name="floating_ball_send_failed">Send failed. Kept in the conversation draft.</string>
   <string name="floating_ball_task_ended_draft">Task ended. Kept in the conversation draft.</string>
+  <string name="floating_ball_draft_save_failed">Could not save the draft. The text is still shown here.</string>
   <string name="floating_ball_stopped">Task stopped</string>
   <string name="floating_ball_cancelled">Cancelled</string>
   <string name="floating_ball_release_to_cancel">Release outside the bubble to cancel</string>

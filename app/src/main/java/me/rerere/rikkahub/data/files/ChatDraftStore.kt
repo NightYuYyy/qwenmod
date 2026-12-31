@@ -29,20 +29,23 @@ class ChatDraftStore(
         mutex.withLock { read(fileOf(conversationId)) }
     }
 
-    suspend fun save(conversationId: Uuid, draft: ChatDraft) = withContext(Dispatchers.IO) {
+    suspend fun save(conversationId: Uuid, draft: ChatDraft): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = fileOf(conversationId)
             if (draft.isEmpty()) {
-                file.delete()
-                return@withLock
+                return@withLock !file.exists() || file.delete()
             }
             dir.mkdirs()
             // 先写临时文件再改名，写到一半被杀不会留下损坏的草稿
             val tmp = dir.resolve("$conversationId.json.tmp")
             tmp.writeText(JsonInstant.encodeToString(draft))
-            if (!tmp.renameTo(file)) {
+            if (tmp.renameTo(file)) {
+                true
+            } else {
                 file.delete()
-                tmp.renameTo(file)
+                val renamed = tmp.renameTo(file)
+                if (!renamed) tmp.delete()
+                renamed
             }
         }
     }

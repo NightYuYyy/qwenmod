@@ -889,16 +889,16 @@ class ChatService(
         }
     }
 
-    suspend fun saveFloatingDraft(conversationId: Uuid, text: String) {
+    suspend fun saveFloatingDraft(conversationId: Uuid, text: String): Boolean {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return false
         val current = draftStore.load(conversationId)
         val merged = when {
             current == null || current.text.isBlank() -> trimmed
             current.text.trim() == trimmed -> current.text
             else -> "${current.text.trim()}\n$trimmed"
         }
-        draftStore.save(conversationId, current?.copy(text = merged) ?: ChatDraft(text = merged))
+        return draftStore.save(conversationId, current?.copy(text = merged) ?: ChatDraft(text = merged))
     }
 
     fun sendMessage(conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean = true) {

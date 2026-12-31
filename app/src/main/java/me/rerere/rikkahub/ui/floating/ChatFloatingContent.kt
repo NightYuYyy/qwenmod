@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.floating
 
+import android.os.SystemClock
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -8,7 +9,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -106,6 +106,7 @@ import kotlin.uuid.Uuid
 private val MorphSpring = spring<Float>(dampingRatio = 0.6f, stiffness = 200f, visibilityThreshold = 0.1f)
 private const val MORPH_INTERVAL_MILLIS = 650L
 private const val SPIN_DURATION_MILLIS = 4666
+private const val BUBBLE_LONG_PRESS_TIMEOUT_MILLIS = 400L
 
 /** 悬浮窗展示的会话状态 */
 data class FloatingChatUiState(
@@ -137,9 +138,10 @@ internal fun ChatFloatingBubble(
     onClick: () -> Unit,
     onPointerDown: (Float, Float) -> Unit = { _, _ -> },
     onPointerMove: (Float, Float) -> Unit = { _, _ -> },
-    onPointerUp: () -> Unit = {},
+    onPointerUp: () -> Boolean = { false },
     onPointerCancel: () -> Unit = {},
     onDragStart: () -> Unit = {},
+    onLongPress: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val logoLayers = rememberAppLogoLayers()
@@ -174,36 +176,56 @@ internal fun ChatFloatingBubble(
     Box(
         modifier = Modifier
             .padding(6.dp)
-            .pointerInput(onPointerDown, onPointerUp, onPointerCancel) {
+            .pointerInput(onClick, onPointerDown, onPointerUp, onPointerCancel, onLongPress) {
                 try {
                     awaitPointerEventScope {
                         var active = false
                         var dragStarted = false
+                        var longPressTriggered = false
                         var downX = 0f
                         var downY = 0f
+                        var downAt = 0L
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull() ?: continue
-                            if (active && change.pressed) {
-                                onPointerMove(change.position.x, change.position.y)
-                            }
                             when {
                                 !active && change.pressed -> {
                                     active = true
                                     dragStarted = false
+                                    longPressTriggered = false
                                     downX = change.position.x
                                     downY = change.position.y
+                                    downAt = SystemClock.uptimeMillis()
                                     onPointerDown(change.position.x, change.position.y)
+                                    change.consume()
                                 }
-                                active && !dragStarted && change.pressed &&
-                                    (kotlin.math.abs(change.position.x - downX) > viewConfiguration.touchSlop ||
-                                        kotlin.math.abs(change.position.y - downY) > viewConfiguration.touchSlop) -> {
-                                    dragStarted = true
-                                    onDragStart()
+                                active && change.pressed -> {
+                                    onPointerMove(change.position.x, change.position.y)
+                                    val moved = kotlin.math.abs(change.position.x - downX) > viewConfiguration.touchSlop ||
+                                        kotlin.math.abs(change.position.y - downY) > viewConfiguration.touchSlop
+                                    if (!dragStarted && moved) {
+                                        dragStarted = true
+                                        onDragStart()
+                                    }
+                                    if (!dragStarted && !longPressTriggered &&
+                                        SystemClock.uptimeMillis() - downAt >= BUBBLE_LONG_PRESS_TIMEOUT_MILLIS
+                                    ) {
+                                        longPressTriggered = true
+                                        onLongPress()
+                                    }
+                                    change.consume()
                                 }
                                 active && !change.pressed -> {
+                                    if (!dragStarted && !longPressTriggered &&
+                                        SystemClock.uptimeMillis() - downAt >= BUBBLE_LONG_PRESS_TIMEOUT_MILLIS
+                                    ) {
+                                        longPressTriggered = true
+                                        onLongPress()
+                                    }
                                     active = false
-                                    onPointerUp()
+                                    val isTap = onPointerUp()
+                                    if (isTap) onClick()
+                                    change.consume()
                                 }
                             }
                         }
@@ -219,7 +241,6 @@ internal fun ChatFloatingBubble(
                 // 不能用 elevation 阴影：轮廓是凹多边形，每帧都要重新三角剖分，变形时会把 RenderThread 卡住几十秒
                 .morphingDropShadow(logoShape, BubbleShadow)
                 .clip(logoShape)
-                .clickable(onClick = onClick)
                 .drawAppLogo(logoLayers)
         )
         when {
