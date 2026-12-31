@@ -657,43 +657,6 @@ private fun AssistantLocalToolContent(
                 },
             )
             switchItem(
-                checked = diaryEnabled,
-                onCheckedChange = {
-                    diaryEnabled = it
-                    BehaviorDiaryPrefs.setEnabled(context, it)
-                    BehaviorDiaryScheduler.sync(context)
-                    diaryUsageGranted = context.hasUsageStatsPermission()
-                    if (it && !diaryUsageGranted) {
-                        toaster.show(
-                            message = behaviorDiaryPermissionText,
-                            type = ToastType.Warning,
-                        )
-                        context.openUsageAccessSettings()
-                    }
-                },
-                leadingContent = {
-                    CardGroupIcon(
-                        icon = HugeIcons.SmartPhone01,
-                        containerColor = if (diaryEnabled) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        contentColor = if (diaryEnabled) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                },
-                supportingContent = {
-                    Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_desc))
-                },
-                headlineContent = {
-                    Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_title))
-                },
-            )
-            switchItem(
                 checked = morningBriefingEnabled,
                 onCheckedChange = {
                     morningBriefingEnabled = it
@@ -745,6 +708,43 @@ private fun AssistantLocalToolContent(
                     )
                 }
             }
+            switchItem(
+                checked = diaryEnabled,
+                onCheckedChange = {
+                    diaryEnabled = it
+                    BehaviorDiaryPrefs.setEnabled(context, it)
+                    BehaviorDiaryScheduler.sync(context)
+                    diaryUsageGranted = context.hasUsageStatsPermission()
+                    if (it && !diaryUsageGranted) {
+                        toaster.show(
+                            message = behaviorDiaryPermissionText,
+                            type = ToastType.Warning,
+                        )
+                        context.openUsageAccessSettings()
+                    }
+                },
+                leadingContent = {
+                    CardGroupIcon(
+                        icon = HugeIcons.SmartPhone01,
+                        containerColor = if (diaryEnabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (diaryEnabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
+                supportingContent = {
+                    Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_desc))
+                },
+                headlineContent = {
+                    Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_title))
+                },
+            )
             if (diaryEnabled) {
                 if (!diaryUsageGranted) {
                     formItem(

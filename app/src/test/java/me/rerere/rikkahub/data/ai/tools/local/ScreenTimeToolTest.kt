@@ -25,6 +25,24 @@ class ScreenTimeToolTest {
     }
 
     @Test
+    fun appLeavingDuringScreenOffDoesNotResumeWhenScreenTurnsOn() {
+        val result = computeForegroundTimeFromEvents(
+            events = listOf(
+                ScreenTimeUsageEvent(50L, "reader", UsageEvents.Event.MOVE_TO_FOREGROUND),
+                ScreenTimeUsageEvent(200L, eventType = UsageEvents.Event.SCREEN_NON_INTERACTIVE),
+                ScreenTimeUsageEvent(250L, "reader", UsageEvents.Event.MOVE_TO_BACKGROUND),
+                ScreenTimeUsageEvent(300L, eventType = UsageEvents.Event.SCREEN_INTERACTIVE),
+                ScreenTimeUsageEvent(350L, "home", UsageEvents.Event.MOVE_TO_FOREGROUND),
+            ),
+            startMs = 100L,
+            endMs = 500L,
+            excludedPackages = setOf("home"),
+        )
+
+        assertEquals(mapOf("reader" to 100L), result)
+    }
+
+    @Test
     fun duplicateScreenTransitionsDoNotDoubleCountOrResumeAfterAppExit() {
         val packageName = "com.example.foreground"
         val result = computeForegroundTimeFromEvents(

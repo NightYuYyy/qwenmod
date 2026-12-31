@@ -226,7 +226,8 @@ internal fun behaviorDiaryDeliveryDate(
 ): LocalDate? {
     val intendedDate = scheduledDate ?: today
     if (intendedDate.isAfter(today) || intendedDate.isBefore(today.minusDays(1))) return null
-    if (lastSentDate == intendedDate) return null
+    // A late broadcast must not replace today's send or "skip today" marker.
+    if (lastSentDate == intendedDate || lastSentDate == today) return null
     return intendedDate
 }
 

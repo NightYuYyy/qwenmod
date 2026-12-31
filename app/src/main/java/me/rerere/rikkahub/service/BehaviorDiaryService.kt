@@ -32,9 +32,10 @@ import me.rerere.rikkahub.data.behaviorDiaryDeliveryDate
 import me.rerere.rikkahub.data.isBehaviorDiaryAlarmDue
 import me.rerere.rikkahub.utils.hasUsageStatsPermission
 import org.koin.java.KoinJavaComponent
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.uuid.Uuid
@@ -50,6 +51,10 @@ internal data class BehaviorDiarySchedule(
 )
 
 internal object BehaviorDiaryScheduler {
+    fun restoreIfMissing(context: Context) {
+        if (BehaviorDiaryPrefs.enabled(context) && existingAlarm(context) == null) sync(context)
+    }
+
     fun sync(context: Context, now: Long = System.currentTimeMillis()) {
         if (!BehaviorDiaryPrefs.enabled(context)) {
             cancel(context)
@@ -79,40 +84,38 @@ internal object BehaviorDiaryScheduler {
         val triggerAt = nextTriggerAt(now, sendMinutes, zone)
         return BehaviorDiarySchedule(
             triggerAt = triggerAt,
-            date = LocalDate.ofInstant(java.time.Instant.ofEpochMilli(triggerAt), zone),
+            date = Instant.ofEpochMilli(triggerAt).atZone(zone).toLocalDate(),
         )
     }
 
     internal fun nextTriggerAt(now: Long, sendMinutes: Int, zone: ZoneId): Long {
         val minutes = sendMinutes.coerceIn(0, 23 * 60 + 59)
-        var target = ZonedDateTime.of(
-            LocalDate.ofInstant(java.time.Instant.ofEpochMilli(now), zone),
-            java.time.LocalTime.of(minutes / 60, minutes % 60),
-            zone,
-        )
-        if (target.toInstant().toEpochMilli() <= now) target = target.plusDays(1)
-        return target.toInstant().toEpochMilli()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val time = LocalTime.of(minutes / 60, minutes % 60)
+        val target = today.atTime(time).atZone(zone).toInstant().toEpochMilli()
+        // A DST gap can move today's target forward. Resolve tomorrow from the configured time.
+        return if (target > now) target else today.plusDays(1).atTime(time).atZone(zone).toInstant().toEpochMilli()
     }
 
     fun cancel(context: Context) {
         BehaviorDiaryPrefs.clearScheduledDate(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-        val pending = PendingIntent.getBroadcast(
-            context,
-            REQUEST_CODE,
-            Intent(context, BehaviorDiaryReceiver::class.java).setAction(ACTION_BEHAVIOR_DIARY),
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-        ) ?: return
+        val pending = existingAlarm(context) ?: return
         runCatching { alarmManager?.cancel(pending) }
         runCatching { pending.cancel() }
     }
 
+    private fun existingAlarm(context: Context): PendingIntent? = PendingIntent.getBroadcast(
+        context,
+        REQUEST_CODE,
+        Intent(context, BehaviorDiaryReceiver::class.java).setAction(ACTION_BEHAVIOR_DIARY),
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+    )
+
     private fun pendingIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
         context,
         REQUEST_CODE,
-        Intent(context, BehaviorDiaryReceiver::class.java).apply {
-            action = ACTION_BEHAVIOR_DIARY
-        },
+        Intent(context, BehaviorDiaryReceiver::class.java).setAction(ACTION_BEHAVIOR_DIARY),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 }
@@ -139,7 +142,7 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
     private suspend fun deliver(context: Context) {
         if (!BehaviorDiaryPrefs.enabled(context)) return
         val nowMillis = System.currentTimeMillis()
-        val today = LocalDate.ofInstant(java.time.Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault())
+        val today = Instant.ofEpochMilli(nowMillis).atZone(ZoneId.systemDefault()).toLocalDate()
         val scheduledTriggerAt = BehaviorDiaryPrefs.scheduledTriggerAt(context)
         // A duplicate PendingIntent can arrive after the first delivery has already scheduled the
         // next day. Do not treat that future alarm as due yet.
@@ -183,7 +186,11 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
             key = "behavior-diary-$date",
             notice = UIMessagePart.Notice(
                 title = context.getString(R.string.behavior_diary_notice_title),
-                text = buildBehaviorDiaryPrompt(context, summary),
+                text = buildBehaviorDiaryPrompt(
+                    summary,
+                    context.resources.configuration.locales[0],
+                    context::getString,
+                ),
                 metadata = buildJsonObject {
                     put("behavior_diary", true)
                     put("date", date)
@@ -250,117 +257,46 @@ class BehaviorDiaryTimeReceiver : BroadcastReceiver() {
     }
 }
 
-private data class BehaviorDiaryPromptStrings(
-    val intro: String,
-    val rules: String,
-    val noPermission: String,
-    val noData: String,
-    val totalForeground: String,
-    val topApps: String,
-    val screenStats: String,
-    val firstActivity: String,
-    val lastActivity: String,
-    val closing: String,
-    val durationMinutes: String,
-    val durationHours: String,
-    val topApp: String,
-    val topAppsSeparator: String,
-)
-
-private fun behaviorDiaryPromptStrings(context: Context): BehaviorDiaryPromptStrings =
-    BehaviorDiaryPromptStrings(
-        intro = context.getString(R.string.behavior_diary_prompt_intro),
-        rules = context.getString(R.string.behavior_diary_prompt_rules),
-        noPermission = context.getString(R.string.behavior_diary_prompt_no_permission),
-        noData = context.getString(R.string.behavior_diary_prompt_no_data),
-        totalForeground = context.getString(R.string.behavior_diary_prompt_total_foreground),
-        topApps = context.getString(R.string.behavior_diary_prompt_top_apps),
-        screenStats = context.getString(R.string.behavior_diary_prompt_screen_stats),
-        firstActivity = context.getString(R.string.behavior_diary_prompt_first_activity),
-        lastActivity = context.getString(R.string.behavior_diary_prompt_last_activity),
-        closing = context.getString(R.string.behavior_diary_prompt_closing),
-        durationMinutes = context.getString(R.string.behavior_diary_prompt_duration_minutes),
-        durationHours = context.getString(R.string.behavior_diary_prompt_duration_hours),
-        topApp = context.getString(R.string.behavior_diary_prompt_top_app),
-        topAppsSeparator = context.getString(R.string.behavior_diary_prompt_top_apps_separator),
-    )
-
-private fun defaultBehaviorDiaryPromptStrings(): BehaviorDiaryPromptStrings =
-    BehaviorDiaryPromptStrings(
-        intro = "This is today's local phone usage summary. Using your usual persona, write a very short behavior diary entry in 2-4 sentences.",
-        rules = "Use only the data explicitly provided below. Do not invent missing data, repeat the original JSON, or preach.",
-        noPermission = "No Usage access data is available today. Briefly explain that the user needs to grant Usage access in system settings. Do not pretend there are statistics.",
-        noData = "No phone usage data is available today. Briefly say that there are no available records today, without guessing why.",
-        totalForeground = "Total foreground time: %1$s.",
-        topApps = "Most-used apps: %1$s.",
-        screenStats = "Screen-on count: %1$d, unlock count: %2$d.",
-        firstActivity = "First activity: %1$s.",
-        lastActivity = "Last activity: %1$s.",
-        closing = "Add one light, brief expression of care or comment, keeping it natural and concise.",
-        durationMinutes = "%1$d minutes",
-        durationHours = "%1$d hours %2$d minutes",
-        topApp = "%1$s %2$s",
-        topAppsSeparator = ", ",
-    )
-
 internal fun buildBehaviorDiaryPrompt(
-    context: Context,
     summary: BehaviorDiarySummary,
-): String = buildBehaviorDiaryPrompt(summary, behaviorDiaryPromptStrings(context))
-
-internal fun buildBehaviorDiaryPrompt(summary: BehaviorDiarySummary): String =
-    buildBehaviorDiaryPrompt(summary, defaultBehaviorDiaryPromptStrings())
-
-private fun buildBehaviorDiaryPrompt(
-    summary: BehaviorDiarySummary,
-    strings: BehaviorDiaryPromptStrings,
+    locale: Locale,
+    string: (Int) -> String,
 ): String = buildString {
-    appendLine(strings.intro)
-    appendLine(strings.rules)
+    fun format(id: Int, vararg args: Any) = String.format(locale, string(id), *args)
+
+    fun duration(milliseconds: Long): String {
+        val minutes = (milliseconds / 60_000L).coerceAtLeast(0L)
+        return if (minutes < 60) {
+            format(R.string.behavior_diary_prompt_duration_minutes, minutes)
+        } else {
+            format(R.string.behavior_diary_prompt_duration_hours, minutes / 60, minutes % 60)
+        }
+    }
+
+    appendLine(string(R.string.behavior_diary_prompt_intro))
+    appendLine(string(R.string.behavior_diary_prompt_rules))
     if (summary.status == BehaviorDiarySummary.STATUS_NO_PERMISSION) {
-        appendLine(strings.noPermission)
+        appendLine(string(R.string.behavior_diary_prompt_no_permission))
         return@buildString
     }
     if (!summary.hasData) {
-        appendLine(strings.noData)
+        appendLine(string(R.string.behavior_diary_prompt_no_data))
         return@buildString
     }
-    appendLine(formatPrompt(strings.totalForeground, formatDuration(summary.totalForegroundMs, strings)))
+    appendLine(format(R.string.behavior_diary_prompt_total_foreground, duration(summary.totalForegroundMs)))
     if (summary.topApps.isNotEmpty()) {
-        val topApps = summary.topApps.joinToString(strings.topAppsSeparator) {
-            formatPrompt(strings.topApp, it.appName, formatDuration(it.foregroundMs, strings))
+        val topApps = summary.topApps.joinToString(string(R.string.behavior_diary_prompt_top_apps_separator)) {
+            format(R.string.behavior_diary_prompt_top_app, it.appName, duration(it.foregroundMs))
         }
-        appendLine(formatPrompt(strings.topApps, topApps))
+        appendLine(format(R.string.behavior_diary_prompt_top_apps, topApps))
     }
-    appendLine(formatPrompt(strings.screenStats, summary.screenInteractiveCount, summary.unlockCount))
-    val formatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+    appendLine(format(R.string.behavior_diary_prompt_screen_stats, summary.screenInteractiveCount, summary.unlockCount))
+    val formatter = DateTimeFormatter.ofPattern("HH:mm", locale).withZone(ZoneId.systemDefault())
     summary.firstActivityAt?.let {
-        appendLine(
-            formatPrompt(
-                strings.firstActivity,
-                java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter),
-            )
-        )
+        appendLine(format(R.string.behavior_diary_prompt_first_activity, formatter.format(Instant.ofEpochMilli(it))))
     }
     summary.lastActivityAt?.let {
-        appendLine(
-            formatPrompt(
-                strings.lastActivity,
-                java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter),
-            )
-        )
+        appendLine(format(R.string.behavior_diary_prompt_last_activity, formatter.format(Instant.ofEpochMilli(it))))
     }
-    append(strings.closing)
+    append(string(R.string.behavior_diary_prompt_closing))
 }
-
-private fun formatDuration(milliseconds: Long, strings: BehaviorDiaryPromptStrings): String {
-    val minutes = (milliseconds / 60_000L).coerceAtLeast(0L)
-    return if (minutes < 60) {
-        formatPrompt(strings.durationMinutes, minutes)
-    } else {
-        formatPrompt(strings.durationHours, minutes / 60, minutes % 60)
-    }
-}
-
-private fun formatPrompt(template: String, vararg args: Any): String =
-    String.format(Locale.getDefault(), template, *args)
