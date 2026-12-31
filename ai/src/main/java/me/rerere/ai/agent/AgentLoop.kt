@@ -299,7 +299,10 @@ internal class AgentLoop(
                     annotations = result.message.annotations.ifEmpty { base.annotations },
                     modelId = params.model.id,
                     usage = result.usage,
-                ).guardOutputLimit(result.finishReason, base.parts.size).finishReasoning().withStepStats(base, requestTime)
+                ).guardOutputLimit(
+                    result.finishReason,
+                    base.parts.size
+                ).finishReasoning().withStepStats(base, requestTime)
                 latest = generated
                 preview(generated, newPartsFrom = base.parts.size)
             }
@@ -386,7 +389,8 @@ internal class AgentLoop(
                 permit?.release()
                 drainReads()
                 markSkipped(
-                    partIndex, tool,
+                    partIndex,
+                    tool,
                     "用户刚插入新消息，这一步按旧计划跳过了；请先按用户的新要求重新判断下一步，不要重复旧步骤。",
                 )
                 continue
@@ -396,7 +400,8 @@ internal class AgentLoop(
             if (sameToolStreak >= 6) {
                 forceFinalAnswer = true
                 markSkipped(
-                    partIndex, tool,
+                    partIndex,
+                    tool,
                     "防死胡同保护：已连续多次用相同参数调用 ${tool.toolName} 且没有进展，自动停止本次调用。",
                 )
                 if (!guardNoticeAdded) {
