@@ -64,6 +64,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.awaitPointerEvent
+import androidx.compose.ui.input.pointer.awaitPointerEventScope
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -130,7 +134,17 @@ data class FloatingChatUiState(
 
 /** 收起时的小图标：应用 logo，生成中轮廓不停变形，结束后在角上标出结果 */
 @Composable
-fun ChatFloatingBubble(state: FloatingChatUiState, onClick: () -> Unit) {
+fun ChatFloatingBubble(
+    state: FloatingChatUiState,
+    onClick: () -> Unit,
+    interaction: FloatingBallInteractionState = FloatingBallInteractionState(),
+    onPointerDown: () -> Unit = {},
+    onPointerUp: () -> Unit = {},
+    onPointerCancel: () -> Unit = {},
+    onDragStart: () -> Unit = {},
+    onCancelConfirmation: () -> Unit = {},
+    onRerecord: () -> Unit = {},
+) {
     val colors = MaterialTheme.colorScheme
     val logoLayers = rememberAppLogoLayers()
     val shapePosition = remember { Animatable(0f) }
@@ -161,7 +175,45 @@ fun ChatFloatingBubble(state: FloatingChatUiState, onClick: () -> Unit) {
     val logoShape = logoMorphShape(shapePosition.value, extraRotation = spin.value)
 
     // 不用 Surface：它会吃掉触摸事件，拖动交给 FloatingX 处理
-    Box(modifier = Modifier.padding(6.dp)) {
+    Box(
+        modifier = Modifier
+            .padding(6.dp)
+            .pointerInput(onPointerDown, onPointerUp, onPointerCancel) {
+                try {
+                    awaitPointerEventScope {
+                        var active = false
+                        var dragStarted = false
+                        var downX = 0f
+                        var downY = 0f
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull() ?: continue
+                            when {
+                                !active && change.pressed -> {
+                                    active = true
+                                    dragStarted = false
+                                    downX = change.position.x
+                                    downY = change.position.y
+                                    onPointerDown()
+                                }
+                                active && !dragStarted && change.pressed &&
+                                    (kotlin.math.abs(change.position.x - downX) > viewConfiguration.touchSlop ||
+                                        kotlin.math.abs(change.position.y - downY) > viewConfiguration.touchSlop) -> {
+                                    dragStarted = true
+                                    onDragStart()
+                                }
+                                active && !change.pressed -> {
+                                    active = false
+                                    onPointerUp()
+                                }
+                            }
+                        }
+                    }
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    onPointerCancel()
+                }
+            },
+    ) {
         Box(
             modifier = Modifier
                 .size(52.dp)
@@ -171,6 +223,38 @@ fun ChatFloatingBubble(state: FloatingChatUiState, onClick: () -> Unit) {
                 .clickable(onClick = onClick)
                 .drawAppLogo(logoLayers)
         )
+        if (interaction.phase != FloatingBallPhase.IDLE &&
+            interaction.phase != FloatingBallPhase.ARMED &&
+            interaction.phase != FloatingBallPhase.DRAGGING
+        ) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(start = 58.dp)
+                    .widthIn(min = 120.dp, max = 250.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 4.dp,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    val text = interaction.finalText.ifBlank { interaction.transcript }
+                    if (text.isNotBlank()) {
+                        Text(text = text, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    }
+                    interaction.message?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+                    if (interaction.phase == FloatingBallPhase.CONFIRMING) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = onCancelConfirmation) {
+                                Text(stringResource(R.string.floating_ball_cancel))
+                            }
+                            TextButton(onClick = onRerecord) {
+                                Text(stringResource(R.string.floating_ball_rerecord))
+                            }
+                        }
+                    }
+                }
+            }
+        }
         when {
             state.generating -> {}
             state.error != null -> StatusBadge(HugeIcons.Alert01, colors.error, colors.onError)

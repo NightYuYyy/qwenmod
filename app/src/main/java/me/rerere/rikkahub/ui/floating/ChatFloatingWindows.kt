@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.petterp.floatingx.compose.compose
 import com.petterp.floatingx.core.FloatingX
 import com.petterp.floatingx.core.FxControl
+import com.petterp.floatingx.core.FxListener
 import com.petterp.floatingx.core.animation.FxAnimations
 import com.petterp.floatingx.core.gesture.FxDrag
 import com.petterp.floatingx.core.gesture.FxGesture
@@ -54,12 +55,16 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.GenerationPhase
 import me.rerere.rikkahub.data.model.generationPhase
 import me.rerere.rikkahub.data.model.pendingToolCalls
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.ai.tools.local.PHONE_USE_TOOL_NAME
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatFloatingTracker
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
+import me.rerere.rikkahub.vscreen.VirtualScreenManager
+import okhttp3.OkHttpClient
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatFloatingWindows"
@@ -76,12 +81,24 @@ class ChatFloatingWindows(
     private val appScope: AppScope,
     private val tracker: ChatFloatingTracker,
     private val phoneUseManager: PhoneUseManager,
+    private val virtualScreenManager: VirtualScreenManager,
+    private val settingsStore: SettingsStore,
+    private val httpClient: OkHttpClient,
     lazyChatService: Lazy<ChatService>,
 ) {
     private val chatService by lazyChatService
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private var bubble: FxControl? = null
     private var panel: FxControl? = null
+    private val interruption = FloatingBallInterruptionController(
+        context = context,
+        scope = appScope,
+        settingsStore = settingsStore,
+        httpClient = httpClient,
+        chatService = chatService,
+        currentTarget = ::floatingBallTarget,
+        currentMode = { executionMode(tracker.window.value?.conversationId) },
+    )
 
     // 悬浮窗显示期间一直汇总，气泡和面板切换时直接拿到当前状态，不会先空一帧
     private val uiState: StateFlow<FloatingChatUiState?> = tracker.window
@@ -108,6 +125,15 @@ class ChatFloatingWindows(
         }
         appScope.launch {
             phoneUseManager.acting.collect(::yieldScreen)
+        }
+        appScope.launch {
+            combine(
+                tracker.window.map { it?.conversationId },
+                phoneUseManager.acting,
+                virtualScreenManager.sessionActive,
+            ) { conversationId, _, _ -> executionMode(conversationId) }
+                .distinctUntilChanged()
+                .collect(interruption::onModeChanged)
         }
     }
 
@@ -167,16 +193,44 @@ class ChatFloatingWindows(
         }
     }
 
-    private fun installBubble(): FxControl = FloatingX.install(BUBBLE_TAG) {
-        compose {
-            WindowContent { state -> ChatFloatingBubble(state = state, onClick = tracker::expand) }
+    private fun installBubble(): FxControl {
+        val control = FloatingX.install(BUBBLE_TAG) {
+            compose {
+                WindowContent { state ->
+                    val interaction by interruption.state.collectAsStateWithLifecycle(
+                        minActiveState = Lifecycle.State.RESUMED,
+                    )
+                    ChatFloatingBubble(
+                        state = state,
+                        interaction = interaction,
+                        onClick = tracker::expand,
+                        onPointerDown = interruption::onPointerDown,
+                        onPointerUp = interruption::onPointerUp,
+                        onPointerCancel = interruption::onPointerCancel,
+                        onDragStart = interruption::onDragStart,
+                        onCancelConfirmation = interruption::cancelConfirmation,
+                        onRerecord = interruption::rerecord,
+                    )
+                }
+            }
+            anchor(FxGravity.CENTER_END, dy = -dp(96f))
+            margin(left = dp(8f), right = dp(8f))
+            adsorb(FxAdsorb.horizontal())
+            gesture(FxGesture(click = true, longPress = true, drag = FxDrag.IMMEDIATE, longPressTimeout = 400L))
+            persist(FxSpStorage(context))
+            animation(FxAnimations.scale())
+            systemHost(context) { permission(FxPermissionStrategy.skip()) }
         }
-        anchor(FxGravity.CENTER_END, dy = -dp(96f))
-        margin(left = dp(8f), right = dp(8f))
-        adsorb(FxAdsorb.horizontal())
-        persist(FxSpStorage(context))
-        animation(FxAnimations.scale())
-        systemHost(context) { permission(FxPermissionStrategy.skip()) }
+        control.addListener(object : FxListener {
+            override fun onLongClick(control: FxControl, view: android.view.View) {
+                interruption.onLongPress()
+            }
+
+            override fun onDragStart(control: FxControl) {
+                interruption.onDragStart()
+            }
+        })
+        return control
     }
 
     private fun installPanel(): FxControl = FloatingX.install(PANEL_TAG) {
@@ -221,6 +275,28 @@ class ChatFloatingWindows(
                 tracker.collapse()
                 true
             }
+        }
+    }
+
+    private fun floatingBallTarget(): FloatingBallTarget? {
+        val conversationId = tracker.window.value?.conversationId ?: return null
+        if (chatService.getGenerationStartedAtFlow(conversationId).value == null) return null
+        return executionMode(conversationId).takeIf { it != FloatingBallExecutionMode.NONE }
+            ?.let { FloatingBallTarget(conversationId, it) }
+    }
+
+    private fun executionMode(conversationId: Uuid?): FloatingBallExecutionMode {
+        if (conversationId == null) return FloatingBallExecutionMode.NONE
+        val conversation = chatService.getConversationFlow(conversationId).value
+        val tools = conversation.currentMessages.asReversed().flatMap { it.parts.asReversed() }
+            .filterIsInstance<UIMessagePart.Tool>()
+        val activeTool = tools.firstOrNull { it.startedAt != null && it.finishedAt == null }
+        return when {
+            activeTool?.toolName == PHONE_USE_TOOL_NAME -> FloatingBallExecutionMode.MAIN_SCREEN
+            activeTool?.toolName == "virtual_screen" -> FloatingBallExecutionMode.VIRTUAL_SCREEN
+            phoneUseManager.acting.value -> FloatingBallExecutionMode.MAIN_SCREEN
+            virtualScreenManager.sessionActive.value -> FloatingBallExecutionMode.VIRTUAL_SCREEN
+            else -> FloatingBallExecutionMode.NONE
         }
     }
 
