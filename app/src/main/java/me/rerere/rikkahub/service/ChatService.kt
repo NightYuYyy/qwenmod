@@ -64,8 +64,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.assistant.AssistantStageLatencyLogger
 import me.rerere.rikkahub.assistant.indicatesToolFailure
 import me.rerere.rikkahub.conversationIntent
-import me.rerere.rikkahub.utils.NotificationUtil
-import me.rerere.rikkahub.utils.sendNotification
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
@@ -92,6 +90,7 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.ChatDraft
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
@@ -118,6 +117,8 @@ import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.utils.NotificationUtil
+import me.rerere.rikkahub.utils.sendNotification
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.tts.provider.TTSManager
@@ -409,11 +410,17 @@ internal fun ConversationSession.launchToolApproval(
  * Overlay follow-ups always belong to a new turn. In particular, even "resume" is content.
  * MOD r18: 仍走统一准入：生成中纯文本转为插话，其余明确排队并记录原因。
  */
-internal fun ConversationSession.enqueueFloatingMessage(content: List<UIMessagePart>) {
-    when (val admission = decideInputAdmission(content, answer = true, phase = inputPhase())) {
-        is InputAdmissionDecision.Steer -> inbox.enqueueSteer(admission.text, admission.timing)
-        is InputAdmissionDecision.Queue -> inbox.enqueue(content, answer = true, queueHint = admission.hint)
-        is InputAdmissionDecision.Reject -> Unit
+internal fun ConversationSession.enqueueFloatingMessage(content: List<UIMessagePart>): InputAdmissionDecision {
+    return when (val admission = decideInputAdmission(content, answer = true, phase = inputPhase())) {
+        is InputAdmissionDecision.Steer -> {
+            inbox.enqueueSteer(admission.text, admission.timing)
+            admission
+        }
+        is InputAdmissionDecision.Queue -> {
+            inbox.enqueue(content, answer = true, queueHint = admission.hint)
+            admission
+        }
+        is InputAdmissionDecision.Reject -> admission
     }
 }
 
@@ -858,26 +865,40 @@ class ChatService(
         dispatchInbox(conversationId)
     }
 
-    fun enqueueFloatingMessage(conversationId: Uuid, content: List<UIMessagePart>) {
-        if (content.isEmptyInputMessage()) return
+    fun enqueueFloatingMessage(conversationId: Uuid, content: List<UIMessagePart>): InputAdmissionDecision {
+        if (content.isEmptyInputMessage()) return InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             val phase = session.inputPhase()
-            when (val admission = decideInputAdmission(content, answer = true, phase)) {
-                is InputAdmissionDecision.Reject -> return
+            return when (val admission = decideInputAdmission(content, answer = true, phase)) {
+                is InputAdmissionDecision.Reject -> admission
                 is InputAdmissionDecision.Steer -> {
                     if (phase == InputPhase.AwaitingApproval) {
                         acceptApprovalSteerLocked(session, admission)
                     } else {
                         session.inbox.enqueueSteer(admission.text, admission.timing)
                     }
+                    admission
                 }
                 is InputAdmissionDecision.Queue -> {
                     session.inbox.enqueue(content, answer = true, queueHint = admission.hint)
                     dispatchInbox(conversationId)
+                    admission
                 }
             }
         }
+    }
+
+    suspend fun saveFloatingDraft(conversationId: Uuid, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val current = draftStore.load(conversationId)
+        val merged = when {
+            current == null || current.text.isBlank() -> trimmed
+            current.text.trim() == trimmed -> current.text
+            else -> "${current.text.trim()}\n$trimmed"
+        }
+        draftStore.save(conversationId, current?.copy(text = merged) ?: ChatDraft(text = merged))
     }
 
     fun sendMessage(conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean = true) {
@@ -1157,7 +1178,7 @@ class ChatService(
                         }
                         val ack = UIMessage(
                             role = MessageRole.ASSISTANT,
-                            parts = listOf(UIMessagePart.Text("已为下一轮启用${targetLabel}，仅下一轮生效。")),
+                            parts = listOf(UIMessagePart.Text("已为下一轮启用$targetLabel，仅下一轮生效。")),
                         )
                         session.update { it.copy(messageNodes = it.messageNodes + ack.toMessageNode()) }
                         session.flush()
@@ -1445,7 +1466,9 @@ class ChatService(
             else -> ToolApprovalState.Denied(reason)
         }
         session.launchToolApproval(
-            toolCallId, decision, _generationDoneFlow,
+            toolCallId,
+            decision,
+            _generationDoneFlow,
             hideFromFloatingOverlay = fromVoiceOverlay,
             createJob = { keepAlive, block -> launchGenerationJob(conversationId, keepAlive, block = block) },
             initialize = { ensureInitialized(session) },

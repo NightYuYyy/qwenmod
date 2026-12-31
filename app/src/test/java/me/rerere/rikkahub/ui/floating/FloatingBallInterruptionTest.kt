@@ -1,6 +1,12 @@
 ﻿package me.rerere.rikkahub.ui.floating
 
+import me.rerere.asr.ASRState
+import me.rerere.asr.ASRVoiceTurn
+import me.rerere.rikkahub.service.AdmissionRejectReason
+import me.rerere.rikkahub.service.InputAdmissionDecision
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -51,6 +57,40 @@ class FloatingBallInterruptionTest {
     }
 
     @Test
+    fun terminalStateAllowsASecondLongPressAfterTheFirstOneSettles() {
+        val arbiter = FloatingBallGestureArbiter()
+        arbiter.press(main)
+        assertTrue(arbiter.longPress(FloatingBallExecutionMode.MAIN_SCREEN) is FloatingBallGestureArbiter.Effect.Stop)
+        arbiter.confirmSent()
+        arbiter.press(main)
+        assertTrue(arbiter.longPress(FloatingBallExecutionMode.MAIN_SCREEN) is FloatingBallGestureArbiter.Effect.Stop)
+    }
+
+    @Test
+    fun recordingCancelRegionSupportsSmallMovementAndSlideBack() {
+        val arbiter = FloatingBallGestureArbiter(touchSlop = 8f, cancelRegionRadius = 40f)
+        arbiter.press(virtual, x = 0f, y = 0f)
+        assertEquals(
+            FloatingBallGestureArbiter.Effect.Record(virtual),
+            arbiter.longPress(FloatingBallExecutionMode.VIRTUAL_SCREEN)
+        )
+        assertEquals(FloatingBallGestureArbiter.Effect.None, arbiter.move(12f, 0f))
+        assertEquals(FloatingBallGestureArbiter.Effect.CancelPending, arbiter.move(45f, 0f))
+        assertEquals(FloatingBallGestureArbiter.Effect.ResumeRecording, arbiter.move(20f, 0f))
+        assertTrue(arbiter.release() is FloatingBallGestureArbiter.Effect.FinishRecording)
+    }
+
+    @Test
+    fun releaseOutsideCancelRegionCancelsWithoutTranscribing() {
+        val arbiter = FloatingBallGestureArbiter(cancelRegionRadius = 40f)
+        arbiter.press(virtual)
+        arbiter.longPress(FloatingBallExecutionMode.VIRTUAL_SCREEN)
+        arbiter.move(50f, 0f)
+        assertEquals(FloatingBallGestureArbiter.Effect.CancelRecording, arbiter.release())
+        assertEquals(FloatingBallPhase.CANCELLED, arbiter.phase())
+    }
+
+    @Test
     fun noTaskIsPromptedWithoutMicOrStopAction() {
         val arbiter = FloatingBallGestureArbiter()
         arbiter.press(null)
@@ -63,5 +103,74 @@ class FloatingBallInterruptionTest {
         assertEquals(2_000L, floatingBallConfirmationTimeout("short"))
         assertTrue(floatingBallConfirmationTimeout("x".repeat(200)) in 2_000L..4_000L)
         assertEquals(4_000L, floatingBallConfirmationTimeout("x".repeat(400)))
+    }
+
+    @Test
+    fun admissionResultsMapToVisibleFloatingStates() {
+        assertEquals(
+            FloatingBallPhase.SENT,
+            floatingBallAdmissionMessage(
+                InputAdmissionDecision.Steer("go", me.rerere.rikkahub.service.SteerTiming.NEXT_STEP)
+            ),
+        )
+        assertEquals(
+            FloatingBallPhase.QUEUED,
+            floatingBallAdmissionMessage(InputAdmissionDecision.Queue()),
+        )
+        assertEquals(
+            FloatingBallPhase.DRAFTED,
+            floatingBallAdmissionMessage(InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)),
+        )
+    }
+
+    @Test
+    fun incompleteOrErroredRecognitionNeverProducesConfirmationText() {
+        assertNull(floatingBallCompletedText(ASRState(transcript = "partial")))
+        assertNull(
+            floatingBallCompletedText(
+                ASRState(
+                    transcript = "partial",
+                    errorMessage = "provider unavailable",
+                    voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "partial"),
+                ),
+            ),
+        )
+        assertEquals(
+            "final text",
+            floatingBallCompletedText(
+                ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = " final text ")),
+            ),
+        )
+    }
+
+    @Test
+    fun staleClearGenerationCannotResetNewGesture() {
+        assertFalse(
+            floatingBallClearIsCurrent(
+                capturedGeneration = 4L,
+                currentGeneration = 5L,
+                capturedPhase = FloatingBallPhase.PROMPT,
+                currentPhase = FloatingBallPhase.RECORDING,
+            ),
+        )
+        assertTrue(
+            floatingBallClearIsCurrent(
+                capturedGeneration = 4L,
+                currentGeneration = 4L,
+                capturedPhase = FloatingBallPhase.PROMPT,
+                currentPhase = FloatingBallPhase.PROMPT,
+            ),
+        )
+    }
+
+    @Test
+    fun cancellationLeavesTheArbiterIdleAndReadyForCleanup() {
+        val arbiter = FloatingBallGestureArbiter()
+        arbiter.press(virtual)
+        arbiter.longPress(FloatingBallExecutionMode.VIRTUAL_SCREEN)
+        assertEquals(FloatingBallGestureArbiter.Effect.CancelRecording, arbiter.cancel())
+        assertEquals(FloatingBallPhase.CANCELLED, arbiter.phase())
+        arbiter.confirmCancelled()
+        assertEquals(FloatingBallPhase.IDLE, arbiter.phase())
     }
 }

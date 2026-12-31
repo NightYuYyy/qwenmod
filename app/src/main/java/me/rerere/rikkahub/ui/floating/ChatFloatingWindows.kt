@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -61,6 +62,7 @@ import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatFloatingTracker
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.vscreen.VirtualScreenManager
@@ -70,6 +72,7 @@ import kotlin.uuid.Uuid
 private const val TAG = "ChatFloatingWindows"
 private const val BUBBLE_TAG = "chat_floating_bubble"
 private const val PANEL_TAG = "chat_floating_panel"
+private const val INTERACTION_TAG = "chat_floating_interaction"
 private const val PANEL_TOP_OFFSET_DP = 8f
 
 /**
@@ -90,6 +93,7 @@ class ChatFloatingWindows(
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private var bubble: FxControl? = null
     private var panel: FxControl? = null
+    private var interaction: FxControl? = null
     private val interruption = FloatingBallInterruptionController(
         context = context,
         scope = appScope,
@@ -120,8 +124,14 @@ class ChatFloatingWindows(
     }
 
     init {
+        FloatingBallRecordingForegroundService.setCleanup {
+            interruption.cleanup(releaseRecordingService = false)
+        }
         appScope.launch {
             tracker.window.map { it?.expanded }.distinctUntilChanged().collect(::render)
+        }
+        appScope.launch {
+            interruption.state.map { it.phase }.distinctUntilChanged().collect { renderInteraction(it) }
         }
         appScope.launch {
             phoneUseManager.acting.collect(::yieldScreen)
@@ -146,7 +156,7 @@ class ChatFloatingWindows(
     private fun yieldScreen(yielding: Boolean) {
         // 展开的面板盖住屏幕上半部分还占着输入焦点，模型操作时直接收起
         if (yielding) tracker.collapse()
-        listOfNotNull(bubble, panel).forEach { control ->
+        listOfNotNull(bubble, panel, interaction).forEach { control ->
             val window = generateSequence(control.contentView?.parent) { it.parent }
                 .filterIsInstance<FxWindowContainer>()
                 .firstOrNull() ?: return@forEach
@@ -179,8 +189,10 @@ class ChatFloatingWindows(
         if (expanded == null || !FxPermission.isGranted(context)) {
             bubble?.cancel()
             panel?.cancel()
+            interaction?.cancel()
             bubble = null
             panel = null
+            interaction = null
             return
         }
         val bubble = bubble ?: installBubble().also { bubble = it }
@@ -193,23 +205,40 @@ class ChatFloatingWindows(
         }
     }
 
+    private fun renderInteraction(phase: FloatingBallPhase) {
+        if (!FxPermission.isGranted(context)) {
+            interaction?.cancel()
+            interaction = null
+            return
+        }
+        val visible = phase != FloatingBallPhase.IDLE && phase != FloatingBallPhase.ARMED &&
+            phase != FloatingBallPhase.DRAGGING
+        val control = interaction ?: installInteraction().also { interaction = it }
+        positionInteraction()
+        if (visible) control.show() else control.hide()
+    }
+
+    private fun positionInteraction() {
+        val bubblePosition = bubble?.position ?: return
+        val control = interaction ?: return
+        val screenWidth = context.resources.displayMetrics.widthPixels.toFloat()
+        val rightSide = bubblePosition.x >= screenWidth / 2f
+        val offset = if (rightSide) -dp(300f) else dp(64f)
+        control.moveTo(bubblePosition.x + offset, bubblePosition.y, false)
+    }
+
     private fun installBubble(): FxControl {
         val control = FloatingX.install(BUBBLE_TAG) {
             compose {
                 WindowContent { state ->
-                    val interaction by interruption.state.collectAsStateWithLifecycle(
-                        minActiveState = Lifecycle.State.RESUMED,
-                    )
                     ChatFloatingBubble(
                         state = state,
-                        interaction = interaction,
                         onClick = tracker::expand,
                         onPointerDown = interruption::onPointerDown,
+                        onPointerMove = interruption::onPointerMove,
                         onPointerUp = interruption::onPointerUp,
                         onPointerCancel = interruption::onPointerCancel,
                         onDragStart = interruption::onDragStart,
-                        onCancelConfirmation = interruption::cancelConfirmation,
-                        onRerecord = interruption::rerecord,
                     )
                 }
             }
@@ -223,14 +252,53 @@ class ChatFloatingWindows(
         }
         control.addListener(object : FxListener {
             override fun onLongClick(control: FxControl, view: android.view.View) {
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 interruption.onLongPress()
             }
 
             override fun onDragStart(control: FxControl) {
                 interruption.onDragStart()
             }
+
+            override fun onDrag(control: FxControl, dx: Float, dy: Float) {
+                positionInteraction()
+            }
+
+            override fun onDragEnd(control: FxControl, dx: Float, dy: Float) {
+                positionInteraction()
+            }
+
+            override fun onPositionChanged(control: FxControl, anchor: com.petterp.floatingx.core.layout.FxAnchor) {
+                positionInteraction()
+            }
         })
         return control
+    }
+
+    private fun installInteraction(): FxControl = FloatingX.install(INTERACTION_TAG) {
+        compose {
+            WindowContent { _ ->
+                val interactionState by interruption.state.collectAsStateWithLifecycle(
+                    minActiveState = Lifecycle.State.RESUMED,
+                )
+                ChatFloatingInteraction(
+                    interaction = interactionState,
+                    onCancelConfirmation = interruption::cancelConfirmation,
+                    onRerecord = interruption::rerecord,
+                )
+            }
+        }
+        anchor(FxGravity.CENTER_END, dy = -dp(96f))
+        margin(left = dp(8f), right = dp(72f))
+        gesture(FxGesture(click = false, longPress = false, drag = FxDrag.DISABLED))
+        animation(FxAnimations.fade())
+        systemHost(context) {
+            permission(FxPermissionStrategy.skip())
+            layoutParams {
+                it.width = dp(280f).toInt()
+                it.flags = it.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            }
+        }
     }
 
     private fun installPanel(): FxControl = FloatingX.install(PANEL_TAG) {

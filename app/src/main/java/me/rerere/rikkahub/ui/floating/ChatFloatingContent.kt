@@ -135,13 +135,11 @@ data class FloatingChatUiState(
 internal fun ChatFloatingBubble(
     state: FloatingChatUiState,
     onClick: () -> Unit,
-    interaction: FloatingBallInteractionState = FloatingBallInteractionState(),
-    onPointerDown: () -> Unit = {},
+    onPointerDown: (Float, Float) -> Unit = { _, _ -> },
+    onPointerMove: (Float, Float) -> Unit = { _, _ -> },
     onPointerUp: () -> Unit = {},
     onPointerCancel: () -> Unit = {},
     onDragStart: () -> Unit = {},
-    onCancelConfirmation: () -> Unit = {},
-    onRerecord: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val logoLayers = rememberAppLogoLayers()
@@ -186,13 +184,16 @@ internal fun ChatFloatingBubble(
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull() ?: continue
+                            if (active && change.pressed) {
+                                onPointerMove(change.position.x, change.position.y)
+                            }
                             when {
                                 !active && change.pressed -> {
                                     active = true
                                     dragStarted = false
                                     downX = change.position.x
                                     downY = change.position.y
-                                    onPointerDown()
+                                    onPointerDown(change.position.x, change.position.y)
                                 }
                                 active && !dragStarted && change.pressed &&
                                     (kotlin.math.abs(change.position.x - downX) > viewConfiguration.touchSlop ||
@@ -221,43 +222,41 @@ internal fun ChatFloatingBubble(
                 .clickable(onClick = onClick)
                 .drawAppLogo(logoLayers)
         )
-        if (interaction.phase != FloatingBallPhase.IDLE &&
-            interaction.phase != FloatingBallPhase.ARMED &&
-            interaction.phase != FloatingBallPhase.DRAGGING
-        ) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(start = 58.dp)
-                    .widthIn(min = 120.dp, max = 250.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 4.dp,
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    val text = interaction.finalText.ifBlank { interaction.transcript }
-                    if (text.isNotBlank()) {
-                        Text(text = text, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                    }
-                    interaction.message?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                    if (interaction.phase == FloatingBallPhase.CONFIRMING) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = onCancelConfirmation) {
-                                Text(stringResource(R.string.floating_ball_cancel))
-                            }
-                            TextButton(onClick = onRerecord) {
-                                Text(stringResource(R.string.floating_ball_rerecord))
-                            }
-                        }
-                    }
-                }
-            }
-        }
         when {
             state.generating -> {}
             state.error != null -> StatusBadge(HugeIcons.Alert01, colors.error, colors.onError)
             state.pendingTools.isNotEmpty() -> StatusBadge(HugeIcons.Wrench01, colors.error, colors.onError)
             state.hasReply -> StatusBadge(HugeIcons.Tick01, colors.primary, colors.onPrimary)
+        }
+    }
+}
+
+@Composable
+internal fun ChatFloatingInteraction(
+    interaction: FloatingBallInteractionState,
+    onCancelConfirmation: () -> Unit,
+    onRerecord: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.widthIn(min = 180.dp, max = 280.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = 4.dp,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            val text = interaction.finalText.ifBlank { interaction.transcript }
+            if (text.isNotBlank()) Text(text = text, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            interaction.message?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+            if (interaction.phase == FloatingBallPhase.CONFIRMING) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onCancelConfirmation) {
+                        Text(stringResource(R.string.floating_ball_cancel))
+                    }
+                    TextButton(onClick = onRerecord) {
+                        Text(stringResource(R.string.floating_ball_rerecord))
+                    }
+                }
+            }
         }
     }
 }

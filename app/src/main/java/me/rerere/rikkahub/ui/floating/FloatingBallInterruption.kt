@@ -1,8 +1,11 @@
-﻿package me.rerere.rikkahub.ui.floating
+package me.rerere.rikkahub.ui.floating
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -17,20 +20,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.asr.ASRController
+import me.rerere.asr.ASRState
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.service.ChatService
+import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
+import me.rerere.rikkahub.service.InputAdmissionDecision
 import me.rerere.rikkahub.ui.pages.chat.createVoiceAsr
 import okhttp3.OkHttpClient
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.uuid.Uuid
 
-internal enum class FloatingBallExecutionMode {
-    NONE,
-    VIRTUAL_SCREEN,
-    MAIN_SCREEN,
-}
+internal enum class FloatingBallExecutionMode { NONE, VIRTUAL_SCREEN, MAIN_SCREEN }
 
 internal data class FloatingBallTarget(
     val conversationId: Uuid,
@@ -42,9 +45,12 @@ internal enum class FloatingBallPhase {
     ARMED,
     DRAGGING,
     RECORDING,
+    CANCEL_PENDING,
     TRANSCRIBING,
     CONFIRMING,
     SENT,
+    QUEUED,
+    DRAFTED,
     CANCELLED,
     PROMPT,
     ERROR,
@@ -58,18 +64,46 @@ internal data class FloatingBallInteractionState(
     val finalText: String = "",
     val remainingMillis: Long = 0L,
     val message: String? = null,
+    val cancelPending: Boolean = false,
 )
 
 internal fun floatingBallConfirmationTimeout(text: String): Long =
     (2_000L + (text.length / 20) * 500L).coerceAtMost(4_000L)
 
-/**
- * Pure gesture arbitration for the floating ball. The host owns pointer delivery and this class
- * guarantees that each press has one outcome, and that the press-time target cannot be replaced by
- * a later conversation or execution-screen update.
- */
+internal fun floatingBallAdmissionMessage(decision: InputAdmissionDecision): FloatingBallPhase = when (decision) {
+    is InputAdmissionDecision.Steer -> FloatingBallPhase.SENT
+    is InputAdmissionDecision.Queue -> FloatingBallPhase.QUEUED
+    is InputAdmissionDecision.Reject -> FloatingBallPhase.DRAFTED
+}
+
+internal fun floatingBallCompletedText(state: ASRState): String? =
+    state.takeIf { it.errorMessage == null && it.voiceTurn.isComplete }
+        ?.voiceTurn
+        ?.finalText
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+internal fun floatingBallClearIsCurrent(
+    capturedGeneration: Long,
+    currentGeneration: Long,
+    capturedPhase: FloatingBallPhase,
+    currentPhase: FloatingBallPhase,
+): Boolean = capturedGeneration == currentGeneration && capturedPhase == currentPhase
+
+internal interface FloatingBallRecordingLease {
+    fun acquire(): Boolean
+    fun release()
+}
+
+internal class DefaultFloatingBallRecordingLease(private val context: Context) : FloatingBallRecordingLease {
+    override fun acquire(): Boolean = FloatingBallRecordingForegroundService.acquire(context)
+    override fun release() = FloatingBallRecordingForegroundService.release(context)
+}
+
+/** Pure gesture arbitration with a real slide-out cancel region. */
 internal class FloatingBallGestureArbiter(
     private val touchSlop: Float = 12f,
+    private val cancelRegionRadius: Float = 96f,
 ) {
     private var phase = FloatingBallPhase.IDLE
     private var target: FloatingBallTarget? = null
@@ -81,6 +115,8 @@ internal class FloatingBallGestureArbiter(
         data object Tap : Effect
         data object Drag : Effect
         data object Prompt : Effect
+        data object CancelPending : Effect
+        data object ResumeRecording : Effect
         data class Record(val target: FloatingBallTarget) : Effect
         data class Stop(val target: FloatingBallTarget) : Effect
         data class FinishRecording(val target: FloatingBallTarget) : Effect
@@ -89,6 +125,18 @@ internal class FloatingBallGestureArbiter(
     }
 
     fun press(target: FloatingBallTarget?, x: Float = 0f, y: Float = 0f): Effect {
+        if (phase in setOf(
+                FloatingBallPhase.SENT,
+                FloatingBallPhase.QUEUED,
+                FloatingBallPhase.DRAFTED,
+                FloatingBallPhase.CANCELLED,
+                FloatingBallPhase.PROMPT,
+                FloatingBallPhase.ERROR,
+            )
+        ) {
+            phase = FloatingBallPhase.IDLE
+            this.target = null
+        }
         if (phase != FloatingBallPhase.IDLE) return Effect.None
         this.target = target
         downX = x
@@ -98,15 +146,18 @@ internal class FloatingBallGestureArbiter(
     }
 
     fun move(x: Float, y: Float): Effect {
-        if (phase == FloatingBallPhase.ARMED &&
-            (kotlin.math.abs(x - downX) > touchSlop || kotlin.math.abs(y - downY) > touchSlop)
-        ) {
+        val distance = hypot(x - downX, y - downY)
+        if (phase == FloatingBallPhase.ARMED && distance > touchSlop) {
             phase = FloatingBallPhase.DRAGGING
             return Effect.Drag
         }
-        if (phase == FloatingBallPhase.RECORDING) {
-            phase = FloatingBallPhase.CANCELLED
-            return Effect.CancelRecording
+        if (phase == FloatingBallPhase.RECORDING && distance > cancelRegionRadius) {
+            phase = FloatingBallPhase.CANCEL_PENDING
+            return Effect.CancelPending
+        }
+        if (phase == FloatingBallPhase.CANCEL_PENDING && distance <= cancelRegionRadius) {
+            phase = FloatingBallPhase.RECORDING
+            return Effect.ResumeRecording
         }
         return Effect.None
     }
@@ -117,10 +168,8 @@ internal class FloatingBallGestureArbiter(
             Effect.Drag
         }
 
-        FloatingBallPhase.RECORDING -> {
-            phase = FloatingBallPhase.CANCELLED
-            Effect.CancelRecording
-        }
+        FloatingBallPhase.RECORDING,
+        FloatingBallPhase.CANCEL_PENDING -> Effect.None
 
         else -> Effect.None
     }
@@ -178,9 +227,17 @@ internal class FloatingBallGestureArbiter(
             }
         }
 
+        FloatingBallPhase.CANCEL_PENDING -> {
+            phase = FloatingBallPhase.CANCELLED
+            target = null
+            Effect.CancelRecording
+        }
+
         FloatingBallPhase.CANCELLED,
         FloatingBallPhase.PROMPT,
-        FloatingBallPhase.SENT -> {
+        FloatingBallPhase.SENT,
+        FloatingBallPhase.QUEUED,
+        FloatingBallPhase.DRAFTED -> {
             phase = FloatingBallPhase.IDLE
             target = null
             Effect.None
@@ -190,7 +247,8 @@ internal class FloatingBallGestureArbiter(
     }
 
     fun cancel(): Effect {
-        val wasRecording = phase == FloatingBallPhase.RECORDING || phase == FloatingBallPhase.TRANSCRIBING
+        val wasRecording = phase == FloatingBallPhase.RECORDING ||
+            phase == FloatingBallPhase.CANCEL_PENDING || phase == FloatingBallPhase.TRANSCRIBING
         phase = FloatingBallPhase.CANCELLED
         target = null
         return if (wasRecording) Effect.CancelRecording else Effect.Cancel
@@ -199,12 +257,11 @@ internal class FloatingBallGestureArbiter(
     fun modeChanged(currentMode: FloatingBallExecutionMode): Effect {
         val locked = target ?: return Effect.None
         if (phase == FloatingBallPhase.ARMED || phase == FloatingBallPhase.RECORDING ||
-            phase == FloatingBallPhase.TRANSCRIBING ||
+            phase == FloatingBallPhase.CANCEL_PENDING || phase == FloatingBallPhase.TRANSCRIBING ||
             phase == FloatingBallPhase.CONFIRMING) {
-            // A task finishing is allowed to leave a confirmed utterance queued. A switch to the
-            // other execution screen invalidates the gesture and its old transcript.
             if (currentMode != FloatingBallExecutionMode.NONE && currentMode != locked.mode) {
-                val wasRecording = phase == FloatingBallPhase.RECORDING || phase == FloatingBallPhase.TRANSCRIBING
+                val wasRecording = phase == FloatingBallPhase.RECORDING ||
+                    phase == FloatingBallPhase.CANCEL_PENDING || phase == FloatingBallPhase.TRANSCRIBING
                 phase = FloatingBallPhase.CANCELLED
                 target = null
                 return if (wasRecording) Effect.CancelRecording else Effect.Cancel
@@ -222,17 +279,25 @@ internal class FloatingBallGestureArbiter(
         target = null
     }
 
+    fun confirmQueued() {
+        phase = FloatingBallPhase.QUEUED
+        target = null
+    }
+
+    fun confirmDrafted() {
+        phase = FloatingBallPhase.DRAFTED
+        target = null
+    }
+
     fun confirmCancelled() {
         phase = FloatingBallPhase.IDLE
         target = null
     }
 
     fun isConfirming(): Boolean = phase == FloatingBallPhase.CONFIRMING
-
     fun phase(): FloatingBallPhase = phase
 }
 
-/** Coordinates the non-focus-stealing long-press voice turn and the main-screen stop action. */
 internal class FloatingBallInterruptionController(
     private val context: Context,
     private val scope: CoroutineScope,
@@ -241,6 +306,15 @@ internal class FloatingBallInterruptionController(
     private val chatService: ChatService,
     private val currentTarget: () -> FloatingBallTarget?,
     private val currentMode: () -> FloatingBallExecutionMode,
+    private val recordingLease: FloatingBallRecordingLease = DefaultFloatingBallRecordingLease(context),
+    private val saveDraft: suspend (Uuid, String) -> Unit = { conversationId, text ->
+        chatService.saveFloatingDraft(conversationId, text)
+    },
+    private val isScreenInteractive: () -> Boolean = {
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val power = context.getSystemService(PowerManager::class.java)
+        keyguard?.isKeyguardLocked != true && power?.isInteractive != false
+    },
 ) {
     private val arbiter = FloatingBallGestureArbiter()
     private val mutableState = MutableStateFlow(FloatingBallInteractionState())
@@ -249,10 +323,15 @@ internal class FloatingBallInterruptionController(
     private var recorder: ASRController? = null
     private var transcribeJob: Job? = null
     private var confirmationJob: Job? = null
-    fun onPointerDown() {
+    private var clearJob: Job? = null
+    private var generation = 0L
+
+    fun onPointerDown(x: Float = 0f, y: Float = 0f) {
+        clearJob?.cancel()
         if (arbiter.phase() != FloatingBallPhase.IDLE) return
+        generation++
         val target = currentTarget()
-        arbiter.press(target)
+        arbiter.press(target, x, y)
         mutableState.value = FloatingBallInteractionState(
             phase = FloatingBallPhase.ARMED,
             mode = target?.mode ?: FloatingBallExecutionMode.NONE,
@@ -260,9 +339,8 @@ internal class FloatingBallInterruptionController(
         )
     }
 
-    fun onPointerUp() {
-        apply(arbiter.release())
-    }
+    fun onPointerMove(x: Float, y: Float) = apply(arbiter.move(x, y))
+    fun onPointerUp() = apply(arbiter.release())
 
     fun onPointerCancel() {
         when (arbiter.phase()) {
@@ -270,32 +348,37 @@ internal class FloatingBallInterruptionController(
             FloatingBallPhase.ARMED,
             FloatingBallPhase.DRAGGING -> {
                 arbiter.release()
-                mutableState.value = FloatingBallInteractionState()
+                resetState()
                 return
             }
             else -> Unit
         }
         apply(arbiter.cancel())
-        if (mutableState.value.phase != FloatingBallPhase.IDLE) clearSoon()
     }
 
-    fun onDragStart() {
-        apply(arbiter.dragStart())
-    }
+    fun onDragStart() = apply(arbiter.dragStart())
 
     fun onLongPress() {
+        if (!isScreenInteractive()) {
+            mutableState.value = mutableState.value.copy(
+                phase = FloatingBallPhase.ERROR,
+                message = context.getString(R.string.floating_ball_screen_locked),
+            )
+            arbiter.confirmCancelled()
+            show(R.string.floating_ball_screen_locked)
+            scheduleClear()
+            return
+        }
         apply(arbiter.longPress(currentMode()))
     }
 
-    fun onModeChanged(mode: FloatingBallExecutionMode) {
-        apply(arbiter.modeChanged(mode))
-    }
+    fun onModeChanged(mode: FloatingBallExecutionMode) = apply(arbiter.modeChanged(mode))
 
     fun cancelConfirmation() {
         if (!arbiter.isConfirming()) return
         confirmationJob?.cancel()
         arbiter.confirmCancelled()
-        mutableState.value = FloatingBallInteractionState()
+        resetState()
         show(R.string.floating_ball_cancelled)
     }
 
@@ -303,72 +386,114 @@ internal class FloatingBallInterruptionController(
         if (!arbiter.isConfirming()) return
         confirmationJob?.cancel()
         arbiter.confirmCancelled()
-        mutableState.value = FloatingBallInteractionState()
+        resetState()
         show(R.string.floating_ball_rerecord)
+    }
+
+    fun cleanup(releaseRecordingService: Boolean = true) {
+        generation++
+        clearJob?.cancel()
+        confirmationJob?.cancel()
+        transcribeJob?.cancel()
+        cancelRecorder(releaseRecordingService)
+        arbiter.confirmCancelled()
+        resetState()
     }
 
     private fun apply(effect: FloatingBallGestureArbiter.Effect) {
         when (effect) {
-            FloatingBallGestureArbiter.Effect.None -> Unit
+            FloatingBallGestureArbiter.Effect.None,
             FloatingBallGestureArbiter.Effect.Tap -> Unit
             FloatingBallGestureArbiter.Effect.Drag -> {
                 cancelRecorder()
                 mutableState.value = FloatingBallInteractionState(phase = FloatingBallPhase.DRAGGING)
             }
-
+            FloatingBallGestureArbiter.Effect.CancelPending -> {
+                mutableState.value = mutableState.value.copy(
+                    phase = FloatingBallPhase.CANCEL_PENDING,
+                    cancelPending = true,
+                    message = context.getString(R.string.floating_ball_release_to_cancel),
+                )
+            }
+            FloatingBallGestureArbiter.Effect.ResumeRecording -> {
+                mutableState.value = mutableState.value.copy(
+                    phase = FloatingBallPhase.RECORDING,
+                    cancelPending = false,
+                    message = context.getString(R.string.floating_ball_recording),
+                )
+            }
             FloatingBallGestureArbiter.Effect.Prompt -> {
                 mutableState.value = mutableState.value.copy(phase = FloatingBallPhase.PROMPT)
                 show(R.string.floating_ball_no_task)
-                clearSoon()
+                scheduleClear()
             }
-
             is FloatingBallGestureArbiter.Effect.Record -> startRecording(effect.target)
             is FloatingBallGestureArbiter.Effect.Stop -> {
-                // The arbiter enters SENT before this call, making repeated long-press callbacks harmless.
                 scope.launch { chatService.stopGeneration(effect.target.conversationId) }
                 mutableState.value = mutableState.value.copy(
                     phase = FloatingBallPhase.SENT,
                     message = context.getString(R.string.floating_ball_stopped),
                 )
                 show(R.string.floating_ball_stopped)
-                clearSoon()
+                scheduleClear()
             }
-
             is FloatingBallGestureArbiter.Effect.FinishRecording -> finishRecording(effect.target)
-            FloatingBallGestureArbiter.Effect.CancelRecording,
+            FloatingBallGestureArbiter.Effect.CancelRecording -> {
+                cancelRecorder()
+                confirmationJob?.cancel()
+                mutableState.value = mutableState.value.copy(
+                    phase = FloatingBallPhase.CANCELLED,
+                    cancelPending = false,
+                    message = context.getString(R.string.floating_ball_cancelled),
+                )
+                show(R.string.floating_ball_cancelled)
+                scheduleClear()
+            }
             FloatingBallGestureArbiter.Effect.Cancel -> {
                 cancelRecorder()
                 confirmationJob?.cancel()
-                mutableState.value = FloatingBallInteractionState(phase = FloatingBallPhase.CANCELLED)
+                mutableState.value = FloatingBallInteractionState(
+                    phase = FloatingBallPhase.CANCELLED,
+                    message = context.getString(R.string.floating_ball_mode_changed),
+                )
                 show(R.string.floating_ball_mode_changed)
-                clearSoon()
+                scheduleClear()
             }
         }
     }
 
     private fun startRecording(target: FloatingBallTarget) {
+        clearJob?.cancel()
         if (recorder != null || transcribeJob?.isActive == true) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED) {
-            show(R.string.floating_ball_mic_permission)
-            arbiter.confirmCancelled()
-            mutableState.value = FloatingBallInteractionState()
+            failRecording(R.string.floating_ball_mic_permission)
+            return
+        }
+        if (!recordingLease.acquire()) {
+            failRecording(R.string.floating_ball_recording_service_failed)
             return
         }
         val provider = settingsStore.settingsFlow.value.getSelectedASRProvider()
         if (provider == null) {
-            show(R.string.floating_ball_asr_setup)
-            arbiter.confirmCancelled()
-            mutableState.value = FloatingBallInteractionState()
+            recordingLease.release()
+            failRecording(R.string.floating_ball_asr_setup)
             return
         }
-        val asr = runCatching { createVoiceAsr(context, httpClient, provider, assistantSession = true) }
-            .getOrElse {
-                show(R.string.floating_ball_asr_failed)
-                arbiter.confirmCancelled()
-                mutableState.value = FloatingBallInteractionState()
-                return
-            }
+        val asr = runCatching {
+            createVoiceAsr(
+                context,
+                httpClient,
+                provider,
+                assistantSession = true,
+                requestAudioFocus = false,
+                audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            )
+        }.getOrElse {
+            recordingLease.release()
+            failRecording(R.string.floating_ball_asr_failed)
+            return
+        }
         recorder = asr
         mutableState.value = mutableState.value.copy(
             phase = FloatingBallPhase.RECORDING,
@@ -376,18 +501,18 @@ internal class FloatingBallInterruptionController(
             conversationId = target.conversationId,
             transcript = "",
             message = context.getString(R.string.floating_ball_recording),
+            cancelPending = false,
         )
         try {
             asr.start { text ->
-                if (arbiter.phase() == FloatingBallPhase.RECORDING) {
+                if (arbiter.phase() == FloatingBallPhase.RECORDING ||
+                    arbiter.phase() == FloatingBallPhase.CANCEL_PENDING) {
                     mutableState.value = mutableState.value.copy(transcript = text)
                 }
             }
         } catch (error: Throwable) {
             cancelRecorder()
-            arbiter.confirmCancelled()
-            mutableState.value = FloatingBallInteractionState(phase = FloatingBallPhase.ERROR)
-            show(R.string.floating_ball_asr_failed)
+            failRecording(R.string.floating_ball_asr_failed)
         }
     }
 
@@ -395,77 +520,146 @@ internal class FloatingBallInterruptionController(
         if (transcribeJob?.isActive == true) return
         val asr = recorder ?: run {
             arbiter.confirmCancelled()
-            mutableState.value = FloatingBallInteractionState()
+            resetState()
             return
         }
         mutableState.value = mutableState.value.copy(
             phase = FloatingBallPhase.TRANSCRIBING,
             message = context.getString(R.string.floating_ball_transcribing),
+            cancelPending = false,
         )
+        val capturedGeneration = generation
         transcribeJob = scope.launch {
+            val beforeStop = mutableState.value.transcript
             val current = runCatching {
                 asr.stop()
                 withTimeoutOrNull(15_000L) {
                     asr.state.first { it.voiceTurn.isComplete || it.errorMessage != null }
                 }
             }.getOrNull()
-            val text = current?.voiceTurn?.finalText.orEmpty().trim()
-                .ifEmpty { current?.transcript.orEmpty().trim() }
-                .ifEmpty { mutableState.value.transcript.trim() }
+            val providerError = current?.errorMessage
+            val finalText = current?.let(::floatingBallCompletedText).orEmpty()
+            val partialText = current?.transcript.orEmpty().trim().ifEmpty { beforeStop.trim() }
             runCatching { asr.dispose() }
             recorder = null
-            if (arbiter.phase() != FloatingBallPhase.TRANSCRIBING) return@launch
-            if (text.isBlank()) {
-                arbiter.confirmCancelled()
-                mutableState.value = FloatingBallInteractionState(phase = FloatingBallPhase.ERROR)
-                show(R.string.floating_ball_asr_empty)
-                clearSoon()
+            recordingLease.release()
+            if (capturedGeneration != generation || arbiter.phase() != FloatingBallPhase.TRANSCRIBING) return@launch
+            if (providerError != null || current == null || finalText.isBlank()) {
+                if (partialText.isNotBlank()) scope.launch { saveDraft(target.conversationId, partialText) }
+                failRecording(if (providerError !=
+                    null) {
+                    R.string.floating_ball_asr_failed
+                } else {
+                    R.string.floating_ball_asr_timeout
+                })
                 return@launch
             }
             arbiter.beginConfirming()
-            val timeout = floatingBallConfirmationTimeout(text)
+            val timeout = floatingBallConfirmationTimeout(finalText)
             mutableState.value = mutableState.value.copy(
                 phase = FloatingBallPhase.CONFIRMING,
-                finalText = text,
+                finalText = finalText,
                 remainingMillis = timeout,
                 message = context.getString(R.string.floating_ball_confirmation),
             )
             confirmationJob?.cancel()
-            confirmationJob = launchConfirmation(target, text, timeout)
+            confirmationJob = launchConfirmation(target, finalText, timeout, capturedGeneration)
         }
     }
 
-    private fun launchConfirmation(target: FloatingBallTarget, text: String, timeout: Long) = scope.launch {
-        val started = SystemClock.elapsedRealtime()
-        while (arbiter.isConfirming()) {
-            val remaining = timeout - (SystemClock.elapsedRealtime() - started)
-            if (remaining <= 0L) break
-            mutableState.value = mutableState.value.copy(remainingMillis = remaining)
-            delay(min(100L, remaining))
+    private fun launchConfirmation(target: FloatingBallTarget, text: String, timeout: Long, capturedGeneration: Long) =
+        scope.launch {
+            val started = SystemClock.elapsedRealtime()
+            while (arbiter.isConfirming() && capturedGeneration == generation) {
+                val remaining = timeout - (SystemClock.elapsedRealtime() - started)
+                if (remaining <= 0L) break
+                mutableState.value = mutableState.value.copy(remainingMillis = remaining)
+                delay(min(100L, remaining))
+            }
+            if (!arbiter.isConfirming() || capturedGeneration != generation) return@launch
+            when (currentMode()) {
+                FloatingBallExecutionMode.MAIN_SCREEN -> {
+                    arbiter.confirmCancelled()
+                    mutableState.value = FloatingBallInteractionState(
+                        phase = FloatingBallPhase.CANCELLED,
+                        message = context.getString(R.string.floating_ball_mode_changed),
+                    )
+                    show(R.string.floating_ball_mode_changed)
+                    scheduleClear()
+                }
+                FloatingBallExecutionMode.NONE -> saveDraftAndShow(
+                    target,
+                    text,
+                    R.string.floating_ball_task_ended_draft
+                )
+                FloatingBallExecutionMode.VIRTUAL_SCREEN -> {
+                    val decision = runCatching {
+                        chatService.enqueueFloatingMessage(target.conversationId, listOf(UIMessagePart.Text(text)))
+                    }.getOrElse {
+                        saveDraftAndShow(target, text, R.string.floating_ball_send_failed)
+                        return@launch
+                    }
+                    when (decision) {
+                        is InputAdmissionDecision.Steer -> {
+                            arbiter.confirmSent()
+                            mutableState.value = FloatingBallInteractionState(
+                                phase = FloatingBallPhase.SENT,
+                                mode = target.mode,
+                                conversationId = target.conversationId,
+                                finalText = text,
+                                message = context.getString(R.string.floating_ball_sent),
+                            )
+                            show(R.string.floating_ball_sent)
+                            scheduleClear()
+                        }
+                        is InputAdmissionDecision.Queue -> {
+                            arbiter.confirmQueued()
+                            mutableState.value = FloatingBallInteractionState(
+                                phase = FloatingBallPhase.QUEUED,
+                                mode = target.mode,
+                                conversationId = target.conversationId,
+                                finalText = text,
+                                message = context.getString(R.string.floating_ball_queued),
+                            )
+                            show(R.string.floating_ball_queued)
+                            scheduleClear()
+                        }
+                        is InputAdmissionDecision.Reject -> saveDraftAndShow(
+                            target,
+                            text,
+                            R.string.floating_ball_rejected,
+                        )
+                    }
+                }
+            }
         }
-        if (!arbiter.isConfirming()) return@launch
-        if (currentMode() == FloatingBallExecutionMode.MAIN_SCREEN) {
-            arbiter.confirmCancelled()
-            mutableState.value = FloatingBallInteractionState(phase = FloatingBallPhase.CANCELLED)
-            show(R.string.floating_ball_mode_changed)
-            clearSoon()
-            return@launch
-        }
-        chatService.enqueueFloatingMessage(target.conversationId, listOf(UIMessagePart.Text(text)))
-        arbiter.confirmSent()
+
+    private fun saveDraftAndShow(target: FloatingBallTarget, text: String, messageRes: Int) {
+        arbiter.confirmDrafted()
         mutableState.value = FloatingBallInteractionState(
-            phase = FloatingBallPhase.SENT,
+            phase = FloatingBallPhase.DRAFTED,
             mode = target.mode,
             conversationId = target.conversationId,
             finalText = text,
-            message = context.getString(R.string.floating_ball_sent),
+            message = context.getString(messageRes),
         )
-        show(R.string.floating_ball_sent)
-        delay(700L)
-        mutableState.value = FloatingBallInteractionState()
+        scope.launch { saveDraft(target.conversationId, text) }
+        show(messageRes)
+        scheduleClear()
     }
 
-    private fun cancelRecorder() {
+    private fun failRecording(messageRes: Int) {
+        arbiter.confirmCancelled()
+        mutableState.value = mutableState.value.copy(
+            phase = FloatingBallPhase.ERROR,
+            message = context.getString(messageRes),
+            cancelPending = false,
+        )
+        show(messageRes)
+        scheduleClear()
+    }
+
+    private fun cancelRecorder(releaseRecordingService: Boolean = true) {
         transcribeJob?.cancel()
         transcribeJob = null
         recorder?.let { asr ->
@@ -473,16 +667,25 @@ internal class FloatingBallInterruptionController(
             runCatching { asr.dispose() }
         }
         recorder = null
+        if (releaseRecordingService) recordingLease.release()
     }
 
-    private fun clearSoon() {
-        scope.launch {
+    private fun scheduleClear() {
+        clearJob?.cancel()
+        val capturedGeneration = generation
+        val capturedPhase = arbiter.phase()
+        clearJob = scope.launch {
             delay(700L)
-            if (arbiter.phase() != FloatingBallPhase.CONFIRMING) {
-                mutableState.value = FloatingBallInteractionState()
+            if (floatingBallClearIsCurrent(capturedGeneration, generation, capturedPhase, arbiter.phase())) {
                 arbiter.confirmCancelled()
+                mutableState.value = FloatingBallInteractionState()
             }
         }
+    }
+
+    private fun resetState() {
+        clearJob?.cancel()
+        mutableState.value = FloatingBallInteractionState()
     }
 
     private fun show(message: Int) {
