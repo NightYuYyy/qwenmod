@@ -222,6 +222,9 @@ internal fun buildWorkspacePrompt(
         "  - `workspace_shell_output` / `workspace_shell_kill`: read the output of, or stop, a command started with `run_in_background`."
     )
     appendLine(
+        "- When delivering a generated file, include a Markdown link such as `[report.csv](sandbox:/workspace/report.csv)` in your final response."
+    )
+    appendLine(
         "- Start long-running commands such as dev servers, watchers or long builds with `run_in_background` instead of appending `&`: processes left running with `&` are killed when the shell call returns. When a background command finishes you are notified with its exit code and the last lines of its output, so do not poll it; keep working on anything that does not depend on it, or end your reply if there is nothing else to do."
     )
     appendLine(
@@ -293,7 +296,7 @@ internal fun buildSshWorkspacePrompt(
     )
     appendLine("  - `workspace_shell`: run shell commands on the remote machine (defaults to the workspace directory).")
     appendLine(
-        "- When delivering a generated file, include a Markdown link using its absolute path, such as `[report.csv](sandbox:${layout.workspaceDir}/report.csv)`."
+        "- When delivering a generated file, include a Markdown link using its absolute path, such as `[report.csv](sandbox:${layout.workspaceDir.trimEnd('/')}/report.csv)`."
     )
     appendLine(
         "- Obsidian vault configuration directories (`.obsidian/`) are write-protected: never create, modify, or delete files inside any `.obsidian/` path."

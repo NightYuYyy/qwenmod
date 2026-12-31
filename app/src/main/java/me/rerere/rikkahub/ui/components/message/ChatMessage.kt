@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -63,7 +62,6 @@ import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachIndexed
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -78,16 +76,19 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Video01
+import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
-import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.data.workspace.WorkspaceFileDelivery
-import me.rerere.rikkahub.data.workspace.WorkspaceFileReferences
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.replaceRegexes
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.workspace.WorkspaceFileDelivery
+import me.rerere.rikkahub.data.workspace.WorkspaceFileReference
+import me.rerere.rikkahub.data.workspace.WorkspaceFileReferences
+import me.rerere.rikkahub.data.workspace.launchWorkspaceDelivery
 import me.rerere.rikkahub.ui.components.cards.HtmlCardBlock
 import me.rerere.rikkahub.ui.components.cards.HtmlCardSplitter
 import me.rerere.rikkahub.ui.components.cards.MessagePiece
@@ -335,7 +336,7 @@ private fun MessagePartsBlock(
     val context = LocalContext.current
     val navController = LocalNavController.current
     val toaster = LocalToaster.current
-    val scope = rememberCoroutineScope()
+    val appScope: AppScope = koinInject()
     val workspaceRepository: WorkspaceRepository = koinInject()
     val workspaceDelivery = remember(workspaceRepository) { WorkspaceFileDelivery(workspaceRepository) }
     val workspaceId = assistant?.workspaceId?.toString()
@@ -364,31 +365,27 @@ private fun MessagePartsBlock(
             }
         }
     }
-    val handleLinkClick: (String) -> Unit = remember(workspaceId, workspaceDelivery, context, toaster) {
-        {
-            url ->
-            scope.launch {
-                try {
+    val handleLinkClick: (String) -> Unit = remember(workspaceId, workspaceDelivery, context, toaster, appScope) {
+        { url ->
+            if (!url.startsWith('/') && !WorkspaceFileReferences.isWorkspaceLike(url)) {
+                context.openUrl(url)
+            } else {
+                appScope.launchWorkspaceDelivery(
+                    onFailure = { toaster.show(it.message ?: "Unable to open workspace file", type = ToastType.Error) },
+                ) {
                     val layout = workspaceId?.let { workspaceRepository.layout(it) }
                     val path = WorkspaceFileReferences.resolve(url, layout)
-                    if (path == null) {
-                        if (WorkspaceFileReferences.isWorkspaceLike(url)) {
-                            toaster.show("Workspace is not bound or the path is unavailable", type = ToastType.Error)
-                        } else {
-                            context.openUrl(url)
-                        }
-                        return@launch
+                    if (workspaceId != null && path != null) {
+                        workspaceDelivery.open(
+                            context.applicationContext,
+                            workspaceId,
+                            WorkspaceFileReference(path, WorkspaceFileReference.Source.MARKDOWN),
+                        )
+                    } else if (WorkspaceFileReferences.isWorkspaceLike(url, layout)) {
+                        toaster.show("Workspace is not bound or the path is unavailable", type = ToastType.Error)
+                    } else {
+                        context.openUrl(url)
                     }
-                    val id = workspaceId ?: run {
-                        toaster.show("Workspace is not bound", type = ToastType.Error)
-                        return@launch
-                    }
-                    workspaceDelivery.open(context, id, path)
-                } catch (error: Exception) {
-                    toaster.show(
-                        error.message?.takeIf { it.isNotBlank() } ?: "Unable to open workspace file",
-                        type = ToastType.Error,
-                    )
                 }
             }
         }

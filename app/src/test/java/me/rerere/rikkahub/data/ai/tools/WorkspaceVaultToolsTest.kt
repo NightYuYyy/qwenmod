@@ -26,6 +26,8 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.StorageMountKind
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.workspace.WorkspaceFileDelivery
+import me.rerere.rikkahub.data.workspace.WorkspaceFileReference
 import me.rerere.rikkahub.ui.pages.extensions.workspace.saveWorkspaceEditorText
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.workspace.RootfsInstaller
@@ -38,6 +40,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -45,7 +48,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardWatchEventKinds.ENTRY_CREATE
@@ -152,6 +157,26 @@ class WorkspaceVaultToolsTest {
     fun tearDown() {
         sshPool.close()
         storeScope.cancel()
+    }
+
+    @Test
+    fun workspaceDeliveryRechecksDeletedFilesAndAcceptsEmptyFiles() = runTest {
+        val delivery = WorkspaceFileDelivery(repository)
+        val reference = WorkspaceFileReference("/workspace/a+b%20.txt", WorkspaceFileReference.Source.TOOL)
+        val file = File(manager.filesDir(workspaceId), "a+b%20.txt")
+        assertNull(delivery.inspect(workspaceId, reference))
+        file.writeText("")
+        assertEquals(0L, delivery.inspect(workspaceId, reference)?.sizeBytes)
+        file.writeText("ready")
+        val output = ByteArrayOutputStream()
+        delivery.writeTo(workspaceId, reference, output)
+        assertEquals("ready", output.toString(Charsets.UTF_8.name()))
+        assertTrue(file.delete())
+        assertNull(delivery.inspect(workspaceId, reference))
+        val failure = runCatching { delivery.writeTo(workspaceId, reference, output) }.exceptionOrNull()
+        assertTrue(failure is FileNotFoundException)
+        assertEquals(WorkspaceFileDelivery.UNAVAILABLE, failure?.message)
+        assertEquals("ready", output.toString(Charsets.UTF_8.name()))
     }
 
     @Test

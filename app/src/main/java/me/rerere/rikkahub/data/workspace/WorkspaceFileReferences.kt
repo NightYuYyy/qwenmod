@@ -3,6 +3,9 @@ package me.rerere.rikkahub.data.workspace
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.bettertext.markdown.MarkdownBlock
+import me.rerere.bettertext.markdown.MarkdownInline
+import me.rerere.bettertext.markdown.parseMarkdown
 import me.rerere.workspace.WorkspaceLayout
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -17,9 +20,7 @@ data class WorkspaceFileReference(
 
 /** Pure path and message extraction helpers shared by rendering and file cards. */
 object WorkspaceFileReferences {
-    private val markdownLink = Regex("""!?\[[^]]*]\(\s*(?:<([^>]+)>|([^ )]+))[^)]*\)""")
-    private val pathToken =
-        Regex("""(?<![A-Za-z0-9_])/(?:workspace|upload|skills|builtin_skills|tool_outputs)(?:/[A-Za-z0-9._~+@%=-]+)+""")
+    private val pathToken = Regex("""(?<![\p{L}\p{N}_./])/(?!/)[^\s"'<>\x60\\]+""")
 
     /**
      * Resolves a Markdown destination only when it belongs to the bound workspace.
@@ -33,30 +34,19 @@ object WorkspaceFileReferences {
             value.startsWith('/') -> value
             else -> return null
         }.substringBefore('?').substringBefore('#')
-        val decoded = runCatching { URLDecoder.decode(path, StandardCharsets.UTF_8.name()) }.getOrNull() ?: return null
-        val normalized = normalizeAbsolute(decoded) ?: return null
-        val roots = buildSet {
-            layout?.workspaceDir?.let { addWorkspaceRoot(it) }
-            layout?.writableRoots.orEmpty().forEach { addWorkspaceRoot(it) }
-            layout?.approvalRoots.orEmpty().forEach { addWorkspaceRoot(it) }
-            layout?.boundRoots.orEmpty().forEach { addWorkspaceRoot(it) }
-            // These are the app's stable read-only mounts. A local layout may also
-            // expose them through writableRoots, while SSH layouts do not.
-            addWorkspaceRoot("/workspace")
-            addWorkspaceRoot("/upload")
-            addWorkspaceRoot("/skills")
-            addWorkspaceRoot("/builtin_skills")
-            addWorkspaceRoot("/tool_outputs")
-        }
-        return normalized.takeIf { candidate ->
-            roots.any { root -> candidate == root || candidate.startsWith("$root/") }
-        }
+        // URLDecoder uses form encoding. A literal plus is part of a URL path, not a space.
+        val decoded = runCatching {
+            URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+        }.getOrNull() ?: return null
+        return layout?.resolveDeliveryPath(decoded)
     }
 
-    fun isWorkspaceLike(raw: String): Boolean {
+    /** Only for unavailable-link feedback. Authorization always goes through resolveDeliveryPath. */
+    fun isWorkspaceLike(raw: String, layout: WorkspaceLayout? = null): Boolean {
         val value = raw.trim()
         if (value.startsWith("sandbox:/", ignoreCase = true)) return true
         val path = value.substringBefore('?').substringBefore('#')
+        if (layout != null && (path == layout.workspaceDir || path.startsWith("${layout.workspaceDir}/"))) return true
         return path == "/workspace" || path.startsWith("/workspace/") ||
             path == "/upload" || path.startsWith("/upload/") ||
             path == "/skills" || path.startsWith("/skills/") ||
@@ -64,16 +54,53 @@ object WorkspaceFileReferences {
             path == "/tool_outputs" || path.startsWith("/tool_outputs/")
     }
 
-    fun extractMarkdownLinks(text: String, layout: WorkspaceLayout?): List<String> =
-        markdownLink.findAll(text).mapNotNull { match ->
-            resolve(match.groups[1]?.value ?: match.groups[2]?.value.orEmpty(), layout)
-        }.toList()
+    /** Use the renderer's parser so balanced parentheses, titles and escapes follow Markdown rules. */
+    fun extractMarkdownLinks(text: String, layout: WorkspaceLayout?): List<String> {
+        if (layout == null || ']' !in text) return emptyList()
+        val paths = mutableListOf<String>()
+        fun inlines(nodes: List<MarkdownInline>) {
+            for (node in nodes) {
+                when (node) {
+                    is MarkdownInline.Link -> {
+                        resolve(node.destination, layout)?.let(paths::add)
+                        inlines(node.children)
+                    }
+                    is MarkdownInline.Image -> resolve(node.url, layout)?.let(paths::add)
+                    is MarkdownInline.Styled -> inlines(node.children)
+                    else -> Unit
+                }
+            }
+        }
+        fun blocks(nodes: List<MarkdownBlock>) {
+            for (node in nodes) {
+                when (node) {
+                    is MarkdownBlock.Paragraph -> inlines(node.content)
+                    is MarkdownBlock.Heading -> inlines(node.content)
+                    is MarkdownBlock.Quote -> blocks(node.children)
+                    is MarkdownBlock.ListBlock -> node.items.forEach { blocks(it.children) }
+                    is MarkdownBlock.Table -> (listOf(node.header) + node.rows).forEach { row ->
+                        row.forEach { inlines(it.content) }
+                    }
+                    is MarkdownBlock.Details -> {
+                        inlines(node.summary)
+                        blocks(node.children)
+                    }
+                    is MarkdownBlock.Container -> blocks(node.children)
+                    else -> Unit
+                }
+            }
+        }
+        blocks(parseMarkdown(text).blocks)
+        return paths
+    }
 
     /** Collects assistant delivery paths from text, tool records, and detectable shell output. */
     fun collect(parts: List<UIMessagePart>, layout: WorkspaceLayout?): List<WorkspaceFileReference> {
+        if (layout == null) return emptyList()
         val result = LinkedHashMap<String, WorkspaceFileReference>()
         fun add(path: String, source: WorkspaceFileReference.Source) {
-            resolve(path, layout)?.let { normalized ->
+            // Tool paths are file names and Markdown destinations have already been decoded.
+            layout.resolveDeliveryPath(path)?.let { normalized ->
                 result.putIfAbsent(normalized, WorkspaceFileReference(normalized, source))
             }
         }
@@ -85,15 +112,21 @@ object WorkspaceFileReferences {
                 is UIMessagePart.Tool -> {
                     if (!part.isExecuted) return@forEach
                     if (part.toolName == "workspace_write_file" || part.toolName == "workspace_edit_file") {
-                        val path = part.inputAsJson().jsonObject["path"]?.let { element ->
-                            runCatching { element.jsonPrimitive.content }.getOrNull()
+                        val path = runCatching {
+                            part.inputAsJson().jsonObject["path"]?.jsonPrimitive?.content
+                        }.getOrNull()
+                        val file = if (path?.startsWith("sandbox:/", ignoreCase = true) == true) {
+                            resolve(path, layout)
+                        } else {
+                            path
                         }
-                        path?.let { add(it, WorkspaceFileReference.Source.TOOL) }
+                        file?.let { add(it, WorkspaceFileReference.Source.TOOL) }
                     }
                     if (part.toolName == "workspace_shell" || part.toolName == "workspace_shell_output") {
                         part.output.filterIsInstance<UIMessagePart.Text>().forEach { output ->
-                            extractShellPaths(output.text, layout).forEach {
-                                add(it, WorkspaceFileReference.Source.SHELL)
+                            pathToken.findAll(output.text).forEach { token ->
+                                val path = token.value.trimEnd('.', ',', ';', ':', ')', ']', '}')
+                                add(path, WorkspaceFileReference.Source.SHELL)
                             }
                         }
                     }
@@ -102,35 +135,5 @@ object WorkspaceFileReferences {
             }
         }
         return result.values.toList()
-    }
-
-    private fun extractShellPaths(text: String, layout: WorkspaceLayout?): Sequence<String> = sequence {
-        pathToken.findAll(text).forEach { yield(it.value) }
-        val root = layout?.workspaceDir?.trimEnd('/')?.takeIf { it.length > 1 }
-        if (root != null) {
-            text.split(Regex("\\s+")).forEach { token ->
-                val candidate = token.trim().trimEnd('.', ',', ';', ':', ')', ']', '}', '>', '`')
-                if (candidate.startsWith("$root/") && candidate.length > root.length + 1) {
-                    yield(candidate)
-                }
-            }
-        }
-    }
-
-    private fun MutableSet<String>.addWorkspaceRoot(root: String) {
-        normalizeAbsolute(root)?.let { add(it.trimEnd('/').ifEmpty { "/" }) }
-    }
-
-    private fun normalizeAbsolute(value: String): String? {
-        if (!value.startsWith('/') || value.contains('\u0000')) return null
-        val segments = ArrayDeque<String>()
-        value.split('/').forEach { segment ->
-            when (segment) {
-                "", "." -> Unit
-                ".." -> if (segments.isEmpty()) return null else segments.removeLast()
-                else -> segments.addLast(segment)
-            }
-        }
-        return "/" + segments.joinToString("/")
     }
 }

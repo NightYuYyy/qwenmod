@@ -2,14 +2,20 @@ package me.rerere.rikkahub.data.workspace
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.utils.exportToUriViaTempFile
+import me.rerere.rikkahub.utils.reportExportFailure
 import me.rerere.ui.toast.ToasterState
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.OutputStream
 import java.util.UUID
 
@@ -17,7 +23,7 @@ import java.util.UUID
 data class WorkspaceFileInfo(
     val reference: WorkspaceFileReference,
     val name: String,
-    val sizeBytes: Long?,
+    val sizeBytes: Long,
     val mimeType: String,
 )
 
@@ -29,101 +35,117 @@ data class WorkspaceFileInfo(
 class WorkspaceFileDelivery(
     private val repository: WorkspaceRepository,
 ) {
-    suspend fun inspect(workspaceId: String, rawPath: String): WorkspaceFileInfo? {
-        val layout = repository.layout(workspaceId) ?: return null
-        val path = WorkspaceFileReferences.resolve(rawPath, layout) ?: return null
-        val reference = WorkspaceFileReference(path, WorkspaceFileReference.Source.MARKDOWN)
+    suspend fun inspect(workspaceId: String, reference: WorkspaceFileReference): WorkspaceFileInfo? {
+        val path = reference.path
         val size = try {
+            val layout = repository.layout(workspaceId) ?: return null
+            if (layout.resolveDeliveryPath(path) != path) return null
             repository.absoluteFileSize(workspaceId, path)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
-            null
+            return null
         }
         return WorkspaceFileInfo(
             reference = reference,
-            name = path.substringAfterLast('/').ifBlank { path },
+            name = path.substringAfterLast('/'),
             sizeBytes = size,
             mimeType = mimeTypeFor(path),
         )
     }
 
-    suspend fun writeTo(workspaceId: String, rawPath: String, output: OutputStream) {
-        val layout = repository.layout(workspaceId) ?: error("Workspace is not available")
-        val path = WorkspaceFileReferences.resolve(rawPath, layout)
-            ?: error("Path is outside the workspace: $rawPath")
-        repository.exportAbsoluteFile(workspaceId, path, output)
+    private suspend fun requireAvailable(workspaceId: String, reference: WorkspaceFileReference): WorkspaceFileInfo =
+        inspect(workspaceId, reference) ?: throw FileNotFoundException(UNAVAILABLE)
+
+    suspend fun writeTo(workspaceId: String, reference: WorkspaceFileReference, output: OutputStream) {
+        requireAvailable(workspaceId, reference)
+        repository.exportAbsoluteFile(workspaceId, reference.path, output)
     }
 
     suspend fun saveToUri(
         context: Context,
         workspaceId: String,
-        rawPath: String,
-        uri: android.net.Uri,
+        reference: WorkspaceFileReference,
+        uri: Uri,
         toaster: ToasterState,
     ) {
         context.exportToUriViaTempFile(uri, toaster) { output ->
-            writeTo(workspaceId, rawPath, output)
+            writeTo(workspaceId, reference, output)
         }
     }
 
-    /** Opens a local file directly, or materializes an SSH file to a unique cache file. */
-    suspend fun open(context: Context, workspaceId: String, rawPath: String) {
-        val file = materializeForUse(context, workspaceId, rawPath)
-        val info = inspect(workspaceId, rawPath) ?: error("File is not in the workspace")
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, info.mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, null))
+    suspend fun open(context: Context, workspaceId: String, reference: WorkspaceFileReference) {
+        val info = requireAvailable(workspaceId, reference)
+        val uri = contentUri(context, workspaceId, info)
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, info.mimeType)
+        context.launchChooser(intent)
     }
 
-    /** Shares a local or remote file through a unique cache file and a read-only URI. */
-    suspend fun share(context: Context, workspaceId: String, rawPath: String) {
-        val file = materializeForUse(context, workspaceId, rawPath)
-        val info = inspect(workspaceId, rawPath) ?: error("File is not in the workspace")
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    suspend fun share(context: Context, workspaceId: String, reference: WorkspaceFileReference) {
+        val info = requireAvailable(workspaceId, reference)
+        val uri = contentUri(context, workspaceId, info)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = info.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, null))
+        context.launchChooser(intent)
     }
 
-    private suspend fun materializeForUse(context: Context, workspaceId: String, rawPath: String): File {
-        val layout = repository.layout(workspaceId) ?: error("Workspace is not available")
-        val path = WorkspaceFileReferences.resolve(rawPath, layout)
-            ?: error("Path is outside the workspace: $rawPath")
-        val local = try {
-            repository.resolveAbsoluteFile(workspaceId, path)
-        } catch (_: Exception) {
-            null
-        }
-        if (local?.isFile == true) return local
-        val size = repository.absoluteFileSize(workspaceId, path)
-        require(size <= MAX_CACHE_BYTES) {
-            "File is too large to open or share (${size / (1024 * 1024)} MB)"
-        }
-        val dir = File(context.cacheDir, CACHE_DIR).apply { mkdirs() }
-        cleanupCache(dir)
-        val ext = path.substringAfterLast('.', "").takeIf { it.matches(Regex("[A-Za-z0-9]{1,12}")) }
-        val suffix = ext?.let { ".$it" } ?: ".bin"
-        val file = File(dir, "workspace_${UUID.randomUUID()}$suffix")
-        try {
-            withContext(Dispatchers.IO) {
-                file.outputStream().use { output -> repository.exportAbsoluteFile(workspaceId, path, output) }
-            }
-            return file
-        } catch (error: Throwable) {
-            file.delete()
-            throw error
-        }
+    private fun Context.launchChooser(intent: Intent) {
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // Delivery uses the application context so a slow export cannot retain a destroyed Activity.
+        startActivity(Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+
+    private suspend fun contentUri(context: Context, workspaceId: String, info: WorkspaceFileInfo): Uri =
+        withContext(Dispatchers.IO) {
+            val path = info.reference.path
+            provideFile(
+                info = info,
+                local = repository.resolveAbsoluteFile(workspaceId, path),
+                cacheDir = File(context.cacheDir, CACHE_DIR),
+                uriForFile = { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) },
+                export = { repository.exportAbsoluteFile(workspaceId, path, it) },
+            )
+        }
 
     companion object {
+        const val UNAVAILABLE = "This workspace file is unavailable or has been deleted."
         const val CACHE_DIR = "workspace_delivery"
         const val MAX_CACHE_BYTES = 256L * 1024 * 1024
         const val CACHE_MAX_AGE_MILLIS = 24L * 60 * 60 * 1000
+
+        /** A mounted file can be readable by the app but outside every configured FileProvider root. */
+        internal suspend fun <T> provideFile(
+            info: WorkspaceFileInfo,
+            local: File?,
+            cacheDir: File,
+            uriForFile: (File) -> T,
+            export: suspend (OutputStream) -> Unit,
+        ): T {
+            if (local != null) {
+                if (!local.isFile) throw FileNotFoundException(UNAVAILABLE)
+                try {
+                    return uriForFile(local)
+                } catch (_: IllegalArgumentException) {
+                    // Keep the provider roots narrow and use the same cache path as SSH.
+                }
+            }
+            require(info.sizeBytes <= MAX_CACHE_BYTES) {
+                "File is too large to open or share (${info.sizeBytes / (1024 * 1024)} MB)"
+            }
+            cacheDir.mkdirs()
+            cleanupCache(cacheDir)
+            val ext = info.name.substringAfterLast('.', "").takeIf { it.matches(Regex("[A-Za-z0-9]{1,12}")) }
+            val file = File(cacheDir, "workspace_${UUID.randomUUID()}.${ext ?: "bin"}")
+            try {
+                file.outputStream().use { export(it) }
+                return uriForFile(file)
+            } catch (error: Throwable) {
+                file.delete()
+                throw error
+            }
+        }
 
         fun cleanupCache(cacheDir: File, now: Long = System.currentTimeMillis()) {
             cacheDir.listFiles()?.forEach { file ->
@@ -153,4 +175,9 @@ class WorkspaceFileDelivery(
             "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         )
     }
+}
+
+// SSH delivery can outlive the message's composition or the chat page. Cancellation of AppScope still propagates.
+internal fun AppScope.launchWorkspaceDelivery(onFailure: (Exception) -> Unit, action: suspend () -> Unit) = launch {
+    reportExportFailure(onFailure, action)
 }
