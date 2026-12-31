@@ -67,7 +67,14 @@ class FloatingBallRecordingForegroundService : Service() {
                     Log.e(TAG, "Unable to start microphone foreground service", it)
                     startHandshake.complete(token, false)
                 }
-                withTimeoutOrNull(START_HANDSHAKE_TIMEOUT_MILLIS) { result.await() } ?: false
+                val enteredForeground = withTimeoutOrNull(START_HANDSHAKE_TIMEOUT_MILLIS) { result.await() }
+                if (enteredForeground == null) {
+                    // A late service callback must not leave an orphaned foreground notification.
+                    release(context)
+                    false
+                } else {
+                    enteredForeground
+                }
             } finally {
                 startHandshake.remove(token)
             }
