@@ -10,6 +10,14 @@ not granted, and OEM battery policies can delay or stop background delivery.
 The feature falls back to `setAndAllowWhileIdle`, reschedules after boot and
 clock/time-zone changes, and never backfills a missed day.
 
+The alarm's persisted `scheduledDate` is the local calendar day represented by
+that alarm, while its `PendingIntent` intentionally carries no date extra. If the
+alarm is delivered just after midnight, the receiver completes the scheduled day
+once and records that date in the same-day delivery guard. A delivery older than
+one local day is treated as missed and is skipped, preserving the no-backfill
+policy. Rescheduling writes the next trigger date and timestamp, which also
+keeps duplicate or stale deliveries from running early.
+
 The diary posts to the selected conversation when it is available. The default
 is the local daily conversation, with an explanation and fallback when a saved
 selection is unavailable. Usage access or empty-day summaries are sent as an

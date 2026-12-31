@@ -87,6 +87,51 @@ class BehaviorDiaryTest {
     }
 
     @Test
+    fun delayedDeliveryUsesScheduledDayAcrossMidnightAndOnlyOnce() {
+        val scheduledDay = LocalDate.of(2026, 12, 31)
+        val afterMidnight = LocalDate.of(2027, 1, 1)
+
+        assertEquals(
+            scheduledDay,
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay, lastSentDate = null),
+        )
+        assertEquals(
+            null,
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay, lastSentDate = scheduledDay),
+        )
+        assertEquals(
+            afterMidnight,
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDate = null, lastSentDate = scheduledDay),
+        )
+        assertEquals(
+            null,
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay.minusDays(1), lastSentDate = null),
+        )
+        assertTrue(isBehaviorDiaryAlarmDue(nowMillis = 2_000L, scheduledTriggerAt = 1_000L))
+        assertFalse(isBehaviorDiaryAlarmDue(nowMillis = 999L, scheduledTriggerAt = 1_000L))
+    }
+
+    @Test
+    fun reschedulingKeepsTheNextAlarmDateAndDoesNotBackfillOlderDates() {
+        val zone = ZoneOffset.ofHours(8)
+        val beforeSend = Instant.parse("2026-12-31T13:00:00Z").toEpochMilli()
+        val afterSend = Instant.parse("2026-12-31T15:00:01Z").toEpochMilli()
+
+        val current = BehaviorDiaryScheduler.nextSchedule(beforeSend, 22 * 60 + 30, zone)
+        val next = BehaviorDiaryScheduler.nextSchedule(afterSend, 22 * 60 + 30, zone)
+        assertEquals(LocalDate.of(2026, 12, 31), current.date)
+        assertEquals(LocalDate.of(2027, 1, 1), next.date)
+        assertEquals(
+            null,
+            behaviorDiaryDeliveryDate(
+                today = LocalDate.of(2027, 1, 2),
+                scheduledDate = LocalDate.of(2026, 12, 31),
+                lastSentDate = null,
+            ),
+        )
+    }
+
+    @Test
     fun missingPermissionAndNoDataRemainVisibleByDefault() {
         assertFalse(BehaviorDiaryPrefs.DEFAULT_SKIP_WHEN_NO_DATA)
         assertFalse(shouldSkipBehaviorDiaryNoData(hasData = false, skipWhenNoData = false))

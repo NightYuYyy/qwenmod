@@ -27,6 +27,8 @@ import me.rerere.rikkahub.data.WakePrefs
 import me.rerere.rikkahub.data.ai.tools.local.computeForegroundTime
 import me.rerere.rikkahub.data.ai.tools.local.resolveAppName
 import me.rerere.rikkahub.data.ai.tools.local.resolveLauncherPackages
+import me.rerere.rikkahub.data.behaviorDiaryDeliveryDate
+import me.rerere.rikkahub.data.isBehaviorDiaryAlarmDue
 import me.rerere.rikkahub.utils.hasUsageStatsPermission
 import org.koin.java.KoinJavaComponent
 import java.time.LocalDate
@@ -59,6 +61,7 @@ internal object BehaviorDiaryScheduler {
             zone = ZoneId.systemDefault(),
         )
         BehaviorDiaryPrefs.setScheduledDate(context, schedule.date.toString())
+        BehaviorDiaryPrefs.setScheduledTriggerAt(context, schedule.triggerAt)
         val pending = pendingIntent(context)
         runCatching {
             val canExact = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
@@ -134,17 +137,24 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
 
     private suspend fun deliver(context: Context) {
         if (!BehaviorDiaryPrefs.enabled(context)) return
-        val today = LocalDate.now()
-        val date = today.toString()
-        // The date is persisted when the alarm is scheduled. PendingIntent extras are intentionally
-        // date-free so the same alarm identity remains valid after the receiver schedules tomorrow.
+        val nowMillis = System.currentTimeMillis()
+        val today = LocalDate.ofInstant(java.time.Instant.ofEpochMilli(nowMillis), ZoneId.systemDefault())
+        val scheduledTriggerAt = BehaviorDiaryPrefs.scheduledTriggerAt(context)
+        // A duplicate PendingIntent can arrive after the first delivery has already scheduled the
+        // next day. Do not treat that future alarm as due yet.
+        if (!isBehaviorDiaryAlarmDue(nowMillis, scheduledTriggerAt)) return
+        // The date is persisted when the alarm is scheduled. The PendingIntent is intentionally
+        // date-free, so this remains stable when the receiver schedules the next alarm. A delivery
+        // after midnight therefore completes the persisted scheduled date rather than today's
+        // partial summary.
         val scheduledDate = BehaviorDiaryPrefs.scheduledDate(context)
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val lastSentDate = BehaviorDiaryPrefs.lastSentDate(context)
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        if (!me.rerere.rikkahub.data.shouldDeliverBehaviorDiary(today, scheduledDate, lastSentDate)) return
+        val deliveryDate = behaviorDiaryDeliveryDate(today, scheduledDate, lastSentDate) ?: return
+        val date = deliveryDate.toString()
 
-        val summary = collectSummary(context, today)
+        val summary = collectSummary(context, deliveryDate)
         BehaviorDiaryStore.save(context, summary, BehaviorDiaryPrefs.retentionDays(context))
         val skip = me.rerere.rikkahub.data.shouldSkipBehaviorDiaryNoData(
             hasData = summary.hasData,

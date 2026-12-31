@@ -123,6 +123,7 @@ object BehaviorDiaryPrefs {
     private const val KEY_RETENTION_DAYS = "retention_days"
     private const val KEY_LAST_SENT_DATE = "last_sent_date"
     private const val KEY_SCHEDULED_DATE = "scheduled_date"
+    private const val KEY_SCHEDULED_TRIGGER_AT = "scheduled_trigger_at"
     const val DEFAULT_SEND_MINUTES = 22 * 60 + 30
     const val DEFAULT_RETENTION_DAYS = 30
     const val DEFAULT_SKIP_WHEN_NO_DATA = false
@@ -191,7 +192,18 @@ object BehaviorDiaryPrefs {
     }
 
     fun clearScheduledDate(context: Context) {
-        prefs(context).edit().remove(KEY_SCHEDULED_DATE).apply()
+        prefs(context).edit()
+            .remove(KEY_SCHEDULED_DATE)
+            .remove(KEY_SCHEDULED_TRIGGER_AT)
+            .apply()
+    }
+
+    fun scheduledTriggerAt(context: Context): Long? =
+        prefs(context).getLong(KEY_SCHEDULED_TRIGGER_AT, Long.MIN_VALUE)
+            .takeUnless { it == Long.MIN_VALUE }
+
+    fun setScheduledTriggerAt(context: Context, triggerAt: Long) {
+        prefs(context).edit().putLong(KEY_SCHEDULED_TRIGGER_AT, triggerAt).apply()
     }
 
     fun skipToday(context: Context) {
@@ -199,11 +211,33 @@ object BehaviorDiaryPrefs {
     }
 }
 
+/**
+ * Returns the diary date represented by an alarm delivery, or null when it must be ignored.
+ *
+ * [scheduledDate] is the local calendar date for which the currently registered alarm was
+ * scheduled. It is persisted independently of the date-free PendingIntent, so delivery after
+ * midnight can still finish the previous day's diary. Only the scheduled date and the immediately
+ * following local date are accepted. Older dates are missed alarms and are intentionally skipped.
+ */
+internal fun behaviorDiaryDeliveryDate(
+    today: LocalDate,
+    scheduledDate: LocalDate?,
+    lastSentDate: LocalDate?,
+): LocalDate? {
+    val intendedDate = scheduledDate ?: today
+    if (intendedDate.isAfter(today) || intendedDate.isBefore(today.minusDays(1))) return null
+    if (lastSentDate == intendedDate) return null
+    return intendedDate
+}
+
+internal fun isBehaviorDiaryAlarmDue(nowMillis: Long, scheduledTriggerAt: Long?): Boolean =
+    scheduledTriggerAt == null || nowMillis >= scheduledTriggerAt
+
 internal fun shouldDeliverBehaviorDiary(
     today: LocalDate,
     scheduledDate: LocalDate?,
     lastSentDate: LocalDate?,
-): Boolean = (scheduledDate == null || scheduledDate == today) && lastSentDate != today
+): Boolean = behaviorDiaryDeliveryDate(today, scheduledDate, lastSentDate) != null
 
 internal fun shouldSkipBehaviorDiaryNoData(hasData: Boolean, skipWhenNoData: Boolean): Boolean =
     !hasData && skipWhenNoData
