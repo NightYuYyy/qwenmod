@@ -84,6 +84,21 @@ class AssistantVoiceCoordinatorTest {
         assertEquals(AssistantVoicePhase.LISTENING, r.voice.voicePhase.value)
     }
 
+    @Test fun interruptedAutomaticTtsClearsAudibilityRoute() = runTest {
+        val r = Rig(this)
+        r.voice.setTtsEnabled(true)
+        r.reply.complete("answer")
+        r.voice.startListening()
+        runCurrent()
+        r.recorder.state.value = ASRState(voiceTurn = ASRVoiceTurn("a", true, "voice"))
+        runCurrent()
+        assertEquals(AssistantVoicePhase.SPEAKING_TTS, r.voice.voicePhase.value)
+        assertTrue(r.audibility.contains(true))
+        r.voice.interruptResponse()
+        runCurrent()
+        assertEquals(false, r.audibility.last())
+    }
+
     private class Recorder : ASRController {
         override val state = MutableStateFlow(ASRState())
         var disposed = false
@@ -116,6 +131,7 @@ class AssistantVoiceCoordinatorTest {
         var permission = true
         val spoken = mutableListOf<String>()
         var playbackStopped = false
+        val audibility = mutableListOf<Boolean>()
         var attachments: List<UIMessagePart> = emptyList()
         var consumed = 0
         var reject = false
@@ -136,7 +152,16 @@ class AssistantVoiceCoordinatorTest {
                 VoiceTurnHandle(Uuid.random(), reply)
             },
             autoPlay = { autoPlay },
-            speak = { spoken.add(it); try { awaitCancellation() } finally { playbackStopped = true } },
+            onSystemAudibleChanged = { audibility += it },
+            speak = {
+                spoken.add(it)
+                audibility += true
+                try {
+                    awaitCancellation()
+                } finally {
+                    playbackStopped = true
+                }
+            },
             noSpeechTimeoutMs = 1_000,
         )
     }

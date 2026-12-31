@@ -52,8 +52,14 @@ data class NotificationPresenceSnapshot(
     val attached: Boolean = false,
     val systemAudible: Boolean = false,
 ) {
-    val reachable: Boolean get() = visible && attached && conversationId != null
-    val visual: Boolean get() = reachable
+    /** A visible attached card, orb, pill, or bubble is a visual route. */
+    val visual: Boolean get() = visible && attached && conversationId != null
+
+    /** Real TTS output is an independent route, even when the visual overlay is hidden. */
+    val ttsReachable: Boolean get() = systemAudible && conversationId != null
+
+    /** A notification can be consumed by either the visual or the audible route. */
+    val reachable: Boolean get() = visual || ttsReachable
 
     internal fun toPolicyPresence(): NotificationPresence = NotificationPresence(
         conversationId = conversationId,

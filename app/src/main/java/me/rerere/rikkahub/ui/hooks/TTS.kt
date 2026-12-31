@@ -15,22 +15,31 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
-import me.rerere.tts.model.PlaybackState
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
 import me.rerere.rikkahub.utils.stripMarkdown
+import me.rerere.tts.controller.TtsController
+import me.rerere.tts.model.PlaybackState
 import me.rerere.tts.model.TTSResponse
 import me.rerere.tts.provider.TTSManager
 import me.rerere.tts.provider.TTSProviderSetting
-import me.rerere.tts.controller.TtsController
 import org.koin.compose.koinInject
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
 private const val TAG = "TTS"
+
+internal fun CoroutineScope.collectTtsSpeaking(
+    speaking: StateFlow<Boolean>,
+    onSpeakingChanged: suspend (Boolean) -> Unit,
+): Job = launch {
+    speaking.collect { onSpeakingChanged(it) }
+}
 
 /**
  * Composable function to remember and manage custom TTS state.
@@ -135,11 +144,11 @@ private class CustomTtsStateImpl(
     private val ttsManager by inject<TTSManager>()
     private val controller by lazy { me.rerere.tts.controller.TtsController(context, ttsManager) }
 
-    private val scope = CoroutineScope(Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var currentJob: Job? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val _audioFocusGranted = kotlinx.coroutines.flow.MutableStateFlow(false)
-    private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+    private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -159,15 +168,13 @@ private class CustomTtsStateImpl(
         .build()
 
     init {
-        scope.launch {
-            controller.isSpeaking.collect { speaking ->
-                if (speaking) {
-                    _audioFocusGranted.value =
-                        audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-                } else {
-                    audioManager.abandonAudioFocusRequest(audioFocusRequest)
-                    _audioFocusGranted.value = false
-                }
+        currentJob = scope.collectTtsSpeaking(controller.isSpeaking) { speaking ->
+            if (speaking) {
+                _audioFocusGranted.value =
+                    audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest)
+                _audioFocusGranted.value = false
             }
         }
     }
@@ -216,9 +223,11 @@ private class CustomTtsStateImpl(
     }
 
     override fun cleanup() {
+        currentJob?.cancel()
+        currentJob = null
         controller.dispose()
         audioManager.abandonAudioFocusRequest(audioFocusRequest)
         _audioFocusGranted.value = false
-        currentJob = null
+        scope.cancel()
     }
 }

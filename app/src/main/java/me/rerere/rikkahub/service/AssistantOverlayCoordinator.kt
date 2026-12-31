@@ -41,7 +41,7 @@ class AssistantOverlayCoordinator(
         publishPresence(
             sessionToken = sessionToken,
             conversationId = conversationId,
-            visible = !minimized,
+            visible = true,
             attached = conversationId != null,
             systemAudible = false,
         )
@@ -61,7 +61,7 @@ class AssistantOverlayCoordinator(
         publishPresence(
             sessionToken = sessionToken,
             conversationId = conversationId,
-            visible = !session.minimized,
+            visible = true,
             attached = true,
             systemAudible = false,
         )
@@ -80,7 +80,19 @@ class AssistantOverlayCoordinator(
         publishPresence(
             sessionToken = sessionToken,
             conversationId = session.conversationId,
-            visible = !minimized,
+            visible = true,
+            attached = session.conversationId != null,
+            systemAudible = _notificationPresence.value.systemAudible,
+        )
+    }
+
+    /** Publish whether the attached visual route is currently visible. */
+    fun onVoiceSessionVisualChanged(sessionToken: Any, visible: Boolean) {
+        val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
+        publishPresence(
+            sessionToken = sessionToken,
+            conversationId = session.conversationId,
+            visible = visible,
             attached = session.conversationId != null,
             systemAudible = _notificationPresence.value.systemAudible,
         )
@@ -93,10 +105,16 @@ class AssistantOverlayCoordinator(
         publishPresence(
             sessionToken = sessionToken,
             conversationId = session.conversationId,
-            visible = !session.minimized,
+            visible = visualVisibilityFor(session),
             attached = session.conversationId != null,
             systemAudible = systemAudible,
         )
+    }
+
+    /** Publish verified TTS audibility for the currently bound conversation. */
+    fun onConversationAudibilityChanged(conversationId: Uuid, systemAudible: Boolean) {
+        val session = _state.value.activeSession?.takeIf { it.conversationId == conversationId } ?: return
+        onVoiceSessionAudibilityChanged(session.sessionToken, systemAudible)
     }
 
     fun onVoiceSessionHidden(sessionToken: Any) {
@@ -154,6 +172,15 @@ class AssistantOverlayCoordinator(
             attached = attached,
             systemAudible = systemAudible,
         )
+    }
+
+    private fun visualVisibilityFor(session: VoiceOverlaySessionState): Boolean {
+        val snapshot = _notificationPresence.value
+        return if (snapshot.conversationId == session.conversationId && snapshot.revision != 0L) {
+            snapshot.visible
+        } else {
+            true
+        }
     }
 
     internal fun screenHidden(acting: StateFlow<Boolean>, picking: StateFlow<Boolean>) = combine(

@@ -61,6 +61,60 @@ class NotificationSilencePolicyTest {
     }
 
     @Test
+    fun ttsOnlyReachabilityCanSilenceWithoutVisualOverlay() {
+        val ttsOnly = NotificationPresenceSnapshot(
+            conversationId = conversation,
+            revision = 8L,
+            timestampMillis = 101L,
+            visible = false,
+            attached = true,
+            systemAudible = true,
+        )
+        assertFalse(ttsOnly.visual)
+        assertTrue(ttsOnly.ttsReachable)
+        assertTrue(ttsOnly.reachable)
+        assertEquals(
+            NotificationSilence.SILENT,
+            NotificationSilencePolicy(
+                NotificationKind.COMPLETION,
+                ttsOnly.toPolicyPresence(),
+                systemAudible = true,
+                sameConversation = true,
+            ),
+        )
+    }
+
+    @Test
+    fun minimizedPillRemainsAVisualReachableRoute() {
+        val coordinator = AssistantOverlayCoordinator { 100L }
+        val token = Any()
+        coordinator.onVoiceSessionShown(token, conversation, minimized = true)
+        val pill = coordinator.notificationPresence.value
+
+        assertTrue(pill.visual)
+        assertTrue(pill.reachable)
+        assertTrue(coordinator.currentPresenceFor(conversation, pill.revision) === pill)
+        coordinator.onVoiceSessionMinimizedChanged(token, false)
+        assertTrue(coordinator.notificationPresence.value.visual)
+    }
+
+    @Test
+    fun ttsOnlySnapshotSurvivesVisualRouteLossAndRevisionChanges() {
+        val coordinator = AssistantOverlayCoordinator { 100L }
+        val token = Any()
+        coordinator.onVoiceSessionShown(token, conversation)
+        coordinator.onVoiceSessionVisualChanged(token, false)
+        coordinator.onVoiceSessionAudibilityChanged(token, true)
+        val audible = coordinator.notificationPresence.value
+
+        assertFalse(audible.visual)
+        assertTrue(audible.reachable)
+        assertEquals(audible, coordinator.currentPresenceFor(conversation, audible.revision))
+        coordinator.onVoiceSessionAudibilityChanged(token, false)
+        assertNull(coordinator.currentPresenceFor(conversation, audible.revision))
+    }
+
+    @Test
     fun mutedZeroVolumeAndTtsErrorsAreNotSystemAudible() {
         val base = NotificationAudioState(
             speaking = true,
