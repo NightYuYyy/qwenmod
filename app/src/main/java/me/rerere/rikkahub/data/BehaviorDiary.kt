@@ -1,0 +1,188 @@
+package me.rerere.rikkahub.data
+
+import android.content.Context
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.time.LocalDate
+import java.util.Locale
+
+/** A deliberately small, local-only record of one day's device activity. */
+@Serializable
+data class BehaviorDiaryApp(
+    val packageName: String,
+    val appName: String,
+    val foregroundMs: Long,
+)
+
+@Serializable
+data class BehaviorDiarySummary(
+    val date: String,
+    val totalForegroundMs: Long = 0,
+    val topApps: List<BehaviorDiaryApp> = emptyList(),
+    val screenInteractiveCount: Int = 0,
+    val unlockCount: Int = 0,
+    val firstActivityAt: Long? = null,
+    val lastActivityAt: Long? = null,
+    val status: String = STATUS_OK,
+) {
+    val hasData: Boolean
+        get() = totalForegroundMs > 0L || topApps.isNotEmpty() || screenInteractiveCount > 0 ||
+            unlockCount > 0 || firstActivityAt != null || lastActivityAt != null
+
+    companion object {
+        const val STATUS_OK = "ok"
+        const val STATUS_NO_PERMISSION = "no_permission"
+        const val STATUS_NO_DATA = "no_data"
+    }
+}
+
+/** Android UsageEvents are converted to this platform-neutral shape before calculation. */
+data class BehaviorDiaryEvent(
+    val timestamp: Long,
+    val packageName: String? = null,
+    val countsAsActivity: Boolean = true,
+    val screenInteractive: Boolean = false,
+    val keyguardHidden: Boolean = false,
+)
+
+object BehaviorDiaryCalculator {
+    fun summarize(
+        date: LocalDate,
+        foregroundMsByPackage: Map<String, Long>,
+        events: List<BehaviorDiaryEvent>,
+        appNames: Map<String, String> = emptyMap(),
+        topCount: Int = 5,
+    ): BehaviorDiarySummary {
+        val apps = foregroundMsByPackage.asSequence()
+            .filter { it.value > 0L }
+            .sortedByDescending { it.value }
+            .take(topCount.coerceIn(1, 10))
+            .map { (packageName, foregroundMs) ->
+                BehaviorDiaryApp(
+                    packageName = packageName,
+                    appName = appNames[packageName].orEmpty().ifBlank { packageName },
+                    foregroundMs = foregroundMs,
+                )
+            }
+            .toList()
+        val activityEvents = events.filter { it.countsAsActivity }
+        return BehaviorDiarySummary(
+            date = date.toString(),
+            totalForegroundMs = foregroundMsByPackage.values.sumOf { it.coerceAtLeast(0L) },
+            topApps = apps,
+            screenInteractiveCount = events.count { it.screenInteractive },
+            unlockCount = events.count { it.keyguardHidden },
+            firstActivityAt = activityEvents.minOfOrNull { it.timestamp },
+            lastActivityAt = activityEvents.maxOfOrNull { it.timestamp },
+            status = if (foregroundMsByPackage.values.any { it > 0L } || activityEvents.isNotEmpty()) {
+                BehaviorDiarySummary.STATUS_OK
+            } else {
+                BehaviorDiarySummary.STATUS_NO_DATA
+            },
+        )
+    }
+}
+
+object BehaviorDiaryStore {
+    private const val PREFS = "behavior_diary_store"
+    private const val KEY_SUMMARIES = "summaries"
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun list(context: Context): List<BehaviorDiarySummary> = runCatching {
+        json.decodeFromString<List<BehaviorDiarySummary>>(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_SUMMARIES, "[]") ?: "[]"
+        )
+    }.getOrDefault(emptyList())
+
+    fun save(context: Context, summary: BehaviorDiarySummary, retentionDays: Int) {
+        val retained = (list(context).filterNot { it.date == summary.date } + summary)
+            .sortedByDescending { it.date }
+            .take(retentionDays.coerceIn(1, 365))
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SUMMARIES, json.encodeToString(retained))
+            .apply()
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_SUMMARIES)
+            .apply()
+        BehaviorDiaryPrefs.clearLastSent(context)
+    }
+}
+
+object BehaviorDiaryPrefs {
+    private const val PREFS = "behavior_diary_prefs"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_SEND_MINUTES = "send_minutes"
+    private const val KEY_TARGET = "target_conversation"
+    private const val KEY_SKIP_NO_DATA = "skip_no_data"
+    private const val KEY_RETENTION_DAYS = "retention_days"
+    private const val KEY_LAST_SENT_DATE = "last_sent_date"
+    const val DEFAULT_SEND_MINUTES = 22 * 60 + 30
+    const val DEFAULT_RETENTION_DAYS = 30
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun enabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
+
+    fun setEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ENABLED, value).apply()
+    }
+
+    fun sendTimeMinutes(context: Context): Int =
+        prefs(context).getInt(KEY_SEND_MINUTES, DEFAULT_SEND_MINUTES).coerceIn(0, 23 * 60 + 59)
+
+    fun sendTimeText(context: Context): String {
+        val minutes = sendTimeMinutes(context)
+        return "%02d:%02d".format(Locale.ROOT, minutes / 60, minutes % 60)
+    }
+
+    fun setSendTimeText(context: Context, value: String): Boolean {
+        val parts = value.trim().split(':')
+        val hours = parts.getOrNull(0)?.toIntOrNull()
+        val minutes = parts.getOrNull(1)?.toIntOrNull()
+        if (hours == null || minutes == null || hours !in 0..23 || minutes !in 0..59) return false
+        prefs(context).edit().putInt(KEY_SEND_MINUTES, hours * 60 + minutes).apply()
+        return true
+    }
+
+    fun targetConversationId(context: Context): String =
+        prefs(context).getString(KEY_TARGET, "")?.trim().orEmpty()
+
+    fun setTargetConversationId(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_TARGET, value.trim()).apply()
+    }
+
+    fun skipWhenNoData(context: Context): Boolean = prefs(context).getBoolean(KEY_SKIP_NO_DATA, true)
+
+    fun setSkipWhenNoData(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SKIP_NO_DATA, value).apply()
+    }
+
+    fun retentionDays(context: Context): Int =
+        prefs(context).getInt(KEY_RETENTION_DAYS, DEFAULT_RETENTION_DAYS).coerceIn(1, 365)
+
+    fun setRetentionDays(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_RETENTION_DAYS, value.coerceIn(1, 365)).apply()
+    }
+
+    fun lastSentDate(context: Context): String? = prefs(context).getString(KEY_LAST_SENT_DATE, null)
+
+    fun markSent(context: Context, date: String) {
+        prefs(context).edit().putString(KEY_LAST_SENT_DATE, date).apply()
+    }
+
+    fun clearLastSent(context: Context) {
+        prefs(context).edit().remove(KEY_LAST_SENT_DATE).apply()
+    }
+
+    fun skipToday(context: Context) {
+        markSent(context, LocalDate.now().toString())
+    }
+}

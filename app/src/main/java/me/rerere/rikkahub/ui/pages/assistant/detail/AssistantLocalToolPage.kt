@@ -66,6 +66,8 @@ import me.rerere.hugeicons.stroke.Time02
 import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.BehaviorDiaryPrefs
+import me.rerere.rikkahub.data.BehaviorDiaryStore
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.WakePrefs
 import me.rerere.rikkahub.data.ai.tools.local.AlarmRegistry
@@ -78,6 +80,7 @@ import me.rerere.rikkahub.health.NutritionHealthSyncers.WRITE_NUTRITION_PERMISSI
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
 import me.rerere.rikkahub.phoneuse.isFloatingChatWindowOn
+import me.rerere.rikkahub.service.BehaviorDiaryScheduler
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
@@ -152,6 +155,11 @@ private fun AssistantLocalToolContent(
     var vsAutoDestroy by remember { mutableStateOf(virtualScreenManager.autoDestroyEnabled) }
     // r11: 到点让 AI 在原会话发言（用户独占总闸）、天气默认城市、晨报 RSS/Atom 摘要（默认严格关闭）
     var wakeAiMessage by remember { mutableStateOf(WakePrefs.aiMessageEnabled(context)) }
+    var diaryEnabled by remember { mutableStateOf(BehaviorDiaryPrefs.enabled(context)) }
+    var diarySendTime by remember { mutableStateOf(BehaviorDiaryPrefs.sendTimeText(context)) }
+    var diaryTarget by remember { mutableStateOf(BehaviorDiaryPrefs.targetConversationId(context)) }
+    var diarySkipNoData by remember { mutableStateOf(BehaviorDiaryPrefs.skipWhenNoData(context)) }
+    var diaryRetention by remember { mutableStateOf(BehaviorDiaryPrefs.retentionDays(context).toString()) }
     var weatherCity by remember { mutableStateOf(WakePrefs.weatherCity(context)) }
     var morningBriefingEnabled by remember { mutableStateOf(WakePrefs.morningBriefingEnabled(context)) }
     var morningBriefingFeedsRaw by remember {
@@ -161,10 +169,12 @@ private fun AssistantLocalToolContent(
     val phoneUseServiceOn = phoneUseManager.controller.collectAsStateWithLifecycle().value != null
     // 系统设置里勾选着但服务没连上：被系统停掉了，要关掉重开。从系统设置回来时重新读
     var phoneUseCheckedInSystem by remember { mutableStateOf(isPhoneUseCheckedInSystem(context)) }
+    var diaryUsageGranted by remember { mutableStateOf(context.hasUsageStatsPermission()) }
     LifecycleResumeEffect(Unit) {
         phoneUseCheckedInSystem = isPhoneUseCheckedInSystem(context)
         morningBriefingEnabled = WakePrefs.morningBriefingEnabled(context)
         morningBriefingFeedsRaw = WakePrefs.morningBriefingFeedUrls(context).joinToString("\n")
+        diaryUsageGranted = context.hasUsageStatsPermission()
         onPauseOrDispose {}
     }
     val phoneUseServiceStopped = !phoneUseServiceOn && phoneUseCheckedInSystem
@@ -182,6 +192,8 @@ private fun AssistantLocalToolContent(
         stringResource(R.string.assistant_page_local_tools_notifications_permission_required)
     val mediaControlPermissionText =
         stringResource(R.string.assistant_page_local_tools_media_control_permission_required)
+    val behaviorDiaryPermissionText =
+        stringResource(R.string.assistant_page_local_tools_behavior_diary_permission)
 
     val nutritionLocalOnly = stringResource(R.string.assistant_page_nutrition_local_only)
     val nutritionPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -632,6 +644,43 @@ private fun AssistantLocalToolContent(
                 },
             )
             switchItem(
+                checked = diaryEnabled,
+                onCheckedChange = {
+                    diaryEnabled = it
+                    BehaviorDiaryPrefs.setEnabled(context, it)
+                    BehaviorDiaryScheduler.sync(context)
+                    diaryUsageGranted = context.hasUsageStatsPermission()
+                    if (it && !diaryUsageGranted) {
+                        toaster.show(
+                            message = behaviorDiaryPermissionText,
+                            type = ToastType.Warning,
+                        )
+                        context.openUsageAccessSettings()
+                    }
+                },
+                leadingContent = {
+                    CardGroupIcon(
+                        icon = HugeIcons.SmartPhone01,
+                        containerColor = if (diaryEnabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (diaryEnabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
+                supportingContent = {
+                    Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_desc))
+                },
+                headlineContent = {
+                    Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_title))
+                },
+            )
+            switchItem(
                 checked = morningBriefingEnabled,
                 onCheckedChange = {
                     morningBriefingEnabled = it
@@ -682,6 +731,90 @@ private fun AssistantLocalToolContent(
                         maxLines = 5,
                     )
                 }
+            }
+            if (diaryEnabled) {
+                if (!diaryUsageGranted) {
+                    formItem(
+                        headlineContent = { Text(behaviorDiaryPermissionText) },
+                        supportingContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_permission_desc)) },
+                        trailingContent = {
+                            TextButton(onClick = { context.openUsageAccessSettings() }) {
+                                Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_open_permission))
+                            }
+                        },
+                    ) {}
+                }
+                formItem(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_time)) },
+                    supportingContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_time_desc)) },
+                ) {
+                    OutlinedTextField(
+                        value = diarySendTime,
+                        onValueChange = {
+                            if (BehaviorDiaryPrefs.setSendTimeText(context, it)) {
+                                diarySendTime = BehaviorDiaryPrefs.sendTimeText(context)
+                                BehaviorDiaryScheduler.sync(context)
+                            } else {
+                                diarySendTime = it.take(5)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+                formItem(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_target)) },
+                    supportingContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_target_desc)) },
+                ) {
+                    OutlinedTextField(
+                        value = diaryTarget,
+                        onValueChange = {
+                            diaryTarget = it
+                            BehaviorDiaryPrefs.setTargetConversationId(context, it)
+                            BehaviorDiaryScheduler.sync(context)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+                switchItem(
+                    checked = diarySkipNoData,
+                    onCheckedChange = {
+                        diarySkipNoData = it
+                        BehaviorDiaryPrefs.setSkipWhenNoData(context, it)
+                    },
+                    leadingContent = { CardGroupIcon(icon = HugeIcons.SmartPhone01) },
+                    supportingContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_skip_empty_desc)) },
+                    headlineContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_skip_empty_title)) },
+                )
+                formItem(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_retention)) },
+                ) {
+                    OutlinedTextField(
+                        value = diaryRetention,
+                        onValueChange = {
+                            diaryRetention = it.filter(Char::isDigit).take(3)
+                            diaryRetention.toIntOrNull()?.let { days ->
+                                BehaviorDiaryPrefs.setRetentionDays(context, days)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+                item(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_clear)) },
+                    trailingContent = {
+                        Column {
+                            TextButton(onClick = { BehaviorDiaryPrefs.skipToday(context) }) {
+                                Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_skip_today))
+                            }
+                            TextButton(onClick = { BehaviorDiaryStore.clear(context) }) {
+                                Text(stringResource(R.string.assistant_page_local_tools_behavior_diary_clear))
+                            }
+                        }
+                    },
+                )
             }
             toolItem(
                 option = LocalToolOption.Notifications,

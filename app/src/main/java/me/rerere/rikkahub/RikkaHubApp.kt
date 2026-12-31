@@ -155,6 +155,8 @@ class RikkaHubApp : Application(), SingletonImageLoader.Factory {
         // MOD r14: 确保每天 23:30 的催睡检查已排期（没有早安简报时发到固定日常会话）
         runCatching { me.rerere.rikkahub.service.CompanionAlarmScheduler.sync(this) }
             .onFailure { Log.w(TAG, "sync companion alarm failed", it) }
+        runCatching { me.rerere.rikkahub.service.BehaviorDiaryScheduler.sync(this) }
+            .onFailure { Log.w(TAG, "sync behavior diary failed", it) }
 
         // set cursor window size to 32MB
         DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)

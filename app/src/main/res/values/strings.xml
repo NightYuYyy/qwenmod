@@ -107,6 +107,15 @@
   <string name="assistant_page_local_tools_self_wake_title">AI self-wake for future follow-ups</string>
   <string name="assistant_page_local_tools_self_wake_desc">Allow the assistant to schedule its own future self to speak when something is worth following up (off by default; turning it off cancels pending self-wakes of this assistant; still gated by the AI-speak switch above)</string>
   <string name="assistant_page_local_tools_wake_ai_message_desc">When an alarm/reminder or calendar event is due, the AI also sends a message in the original conversation in its persona, reading the note/event details; off = plain notification only</string>
+  <string name="assistant_page_local_tools_behavior_diary_title">Daily behavior diary</string>
+  <string name="assistant_page_local_tools_behavior_diary_desc">Every evening, keep a local screen-time summary and optionally let AI send one short diary entry. Requires Usage access; no notifications, content, location, or screenshots are collected.</string>
+  <string name="assistant_page_local_tools_behavior_diary_time">Send time (HH:mm)</string>
+  <string name="assistant_page_local_tools_behavior_diary_target">Target conversation ID (blank uses the daily conversation)</string>
+  <string name="assistant_page_local_tools_behavior_diary_skip_empty">Skip AI message when no Usage access or no data</string>
+  <string name="assistant_page_local_tools_behavior_diary_retention">Keep recent daily summaries (days)</string>
+  <string name="assistant_page_local_tools_behavior_diary_clear">Clear diary data</string>
+  <string name="assistant_page_local_tools_behavior_diary_skip_today">Skip today</string>
+  <string name="assistant_page_local_tools_behavior_diary_permission">Usage access is not granted. Open system settings to enable it.</string>
   <string name="assistant_page_local_tools_notifications_permission_required">Grant "Notification access" to use this tool</string>
   <string name="notification_channel_alarm_reminder">Reminders</string>
   <string name="notification_channel_alarm_clock">Alarms</string>

@@ -312,6 +312,10 @@
       android:name=".service.CompanionAlarmReceiver"
       android:exported="false" />
 
+    <receiver
+      android:name=".service.BehaviorDiaryReceiver"
+      android:exported="false" />
+
     <!-- MOD r14: 通知栏点按读屏的动作接收器 -->
     <receiver
       android:name=".service.ScreenPeekReceiver"
@@ -334,6 +338,8 @@
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
       </intent-filter>
     </receiver>
 

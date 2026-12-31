@@ -24,7 +24,15 @@ private const val TAG = "BootReceiver"
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        if (action != Intent.ACTION_BOOT_COMPLETED &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED &&
+            action != Intent.ACTION_TIME_CHANGED &&
+            action != Intent.ACTION_TIMEZONE_CHANGED
+        ) return
+        // Daily behavior diary uses the same receiver lifecycle as reminders. A clock/timezone
+        // change invalidates the next RTC trigger, so always re-plan from the current local time.
+        runCatching { BehaviorDiaryScheduler.sync(context) }
+            .onFailure { Log.w(TAG, "sync behavior diary failed", it) }
         // MOD 3.8.25: 开机/覆盖安装后，有 Shizuku 授权时补回被系统丢掉的无障碍条目
         runCatching {
             AccessibilityAutoRestore.maybeRestore(context, "boot_or_update")
