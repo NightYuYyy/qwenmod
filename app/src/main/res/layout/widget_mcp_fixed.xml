@@ -4,8 +4,8 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="12dp"
-    android:background="@android:color/transparent">
+    android:padding="8dp"
+    android:background="#202124">
     <TextView
         android:id="@+id/widget_title"
         android:layout_width="match_parent"
@@ -46,19 +46,23 @@
             android:layout_weight="1"
             android:maxLines="1"
             android:textSize="11sp" />
-        <ImageButton
+        <TextView
             android:id="@+id/widget_refresh"
             android:layout_width="36dp"
             android:layout_height="36dp"
             android:background="@android:color/transparent"
             android:contentDescription="Refresh"
-            android:src="@android:drawable/ic_popup_sync" />
-        <ImageButton
+            android:gravity="center"
+            android:textSize="22sp"
+            android:text="↻" />
+        <TextView
             android:id="@+id/widget_copy"
             android:layout_width="36dp"
             android:layout_height="36dp"
             android:background="@android:color/transparent"
             android:contentDescription="Copy"
-            android:src="@android:drawable/ic_menu_set_as" />
+            android:gravity="center"
+            android:text="@string/copy"
+            android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>

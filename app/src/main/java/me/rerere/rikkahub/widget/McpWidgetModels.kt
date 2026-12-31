@@ -158,10 +158,11 @@ data class McpWidgetPendingBinding(
     val config: McpWidgetConfig,
     val tool: McpWidgetToolInfo,
     val nonce: String,
-    val createdAt: Long = System.currentTimeMillis(),
-    val expiresAt: Long = createdAt + PENDING_BINDING_TTL_MS,
-    val fallbackAppWidgetId: Int? = null,
-)
+    val createdAt: Long,
+    val existingIds: Set<Int>,
+) {
+    fun isCurrent(now: Long): Boolean = now >= createdAt && now - createdAt < PENDING_BINDING_TTL_MS
+}
 
 const val PENDING_BINDING_TTL_MS = 10 * 60 * 1000L
 

@@ -8,6 +8,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import me.rerere.ai.ui.UIMessagePart
 
+internal const val WIDGET_RESPONSE = "{{.}}"
+
 private val widgetJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
 /** Extracts the textual MCP response and accepts JSON objects only for bindings. */
@@ -70,10 +72,10 @@ fun renderMcpWidget(config: McpWidgetConfig, result: McpWidgetResult, now: Long 
     }
     return runCatching {
         val plain = (result as? McpWidgetResult.PlainText)?.value.orEmpty()
-        val body = if (root == null && config.body != null && !config.body.contains("{{")) {
-            if (config.body.isBlank()) plain else config.body
-        } else {
-            config.body?.let { bind(it, "body") }.orEmpty().ifBlank { plain }
+        val body = when (val value = config.body) {
+            WIDGET_RESPONSE -> (root?.toString() ?: plain).take(MCP_WIDGET_MAX_VALUE_LENGTH)
+            null -> plain
+            else -> bind(value, "body").ifBlank { plain }
         }
         val hero = config.hero
         val renderedHero = if (template == "metric") hero else null
@@ -124,3 +126,25 @@ private fun jsonElementDisplayValue(value: JsonElement): String = when (value) {
 }
 
 class MissingWidgetPath(path: String) : IllegalArgumentException("JSON path is missing: $path")
+
+internal fun McpWidgetRenderSnapshot.heroText() = listOf(heroLabel, heroValue + heroUnit)
+    .filter(String::isNotBlank).joinToString("  ")
+
+internal fun McpWidgetRenderSnapshot.metricsText() =
+    metrics.joinToString("  ") { "${it.label}: ${it.value}${it.unit}" }
+
+/** Clipboard data is derived only from the visible snapshot, never intent extras or tool arguments. */
+internal fun McpWidgetRenderSnapshot.copyText() = listOf(title, heroText(), metricsText(), body, footer)
+    .filter(String::isNotBlank).joinToString("\n")
+
+internal fun McpWidgetSnapshot.statusText(): String = when (status) {
+    McpWidgetSnapshotStatus.STALE -> "Stale data · ${errorMessage ?: "Update failed"}"
+    McpWidgetSnapshotStatus.ERROR -> "Update failed · ${errorMessage ?: "Check MCP settings"}"
+    McpWidgetSnapshotStatus.WAITING -> "Waiting for first update"
+    McpWidgetSnapshotStatus.SUCCESS -> ""
+}
+
+internal fun McpWidgetSnapshot.footerText(formatTime: (Long) -> String): String {
+    val updated = (render?.updatedAt ?: lastSuccessAt)?.let { "Updated ${formatTime(it)}" }.orEmpty()
+    return listOf(updated, render?.footer.orEmpty()).filter(String::isNotBlank).joinToString(" · ")
+}

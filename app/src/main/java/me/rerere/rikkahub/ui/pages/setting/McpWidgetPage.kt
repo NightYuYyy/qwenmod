@@ -1,29 +1,20 @@
 package me.rerere.rikkahub.ui.pages.setting
 
-import android.app.Activity
-import android.appwidget.AppWidgetManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -35,77 +26,65 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
-import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Delete01
+import kotlinx.coroutines.flow.map
 import me.rerere.rikkahub.data.ai.mcp.McpManager
-import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
-import me.rerere.rikkahub.data.ai.mcp.McpTool
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.ui.components.nav.BackButton
+import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.theme.CustomColors
-import me.rerere.rikkahub.utils.JsonInstant
-import me.rerere.rikkahub.utils.JsonInstantPretty
+import me.rerere.rikkahub.widget.MAX_WIDGET_DOCUMENT_LENGTH
 import me.rerere.rikkahub.widget.McpWidgetBindingManager
-import me.rerere.rikkahub.widget.McpWidgetConfig
-import me.rerere.rikkahub.widget.McpWidgetSource
 import me.rerere.rikkahub.widget.McpWidgetStore
-import me.rerere.rikkahub.widget.McpWidgetToolInfo
-import me.rerere.rikkahub.widget.McpWidgetValidator
-import me.rerere.rikkahub.widget.WidgetHeader
-import me.rerere.rikkahub.widget.McpWidgetRefreshScheduler
+import me.rerere.rikkahub.widget.PinResult
+import me.rerere.rikkahub.widget.WidgetReview
+import me.rerere.rikkahub.widget.generateWidgetConfig
+import me.rerere.rikkahub.widget.reviewWidget
 import org.koin.compose.koinInject
 
-@OptIn(ExperimentalMaterial3Api::class)
+private const val MANUAL_PLACEMENT =
+    "Long press your home screen, open Widgets and add this app’s MCP widget. Tap it, then choose its number below."
+
 @Composable
 fun McpWidgetPage() {
-    val context = LocalContext.current
     val settingsStore = koinInject<SettingsStore>()
-    val mcpManager = koinInject<McpManager>()
+    val mcp = koinInject<McpManager>()
+    val store = koinInject<McpWidgetStore>()
+    val manager = koinInject<McpWidgetBindingManager>()
     val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
-    val store = remember { McpWidgetStore(context) }
-    val bindingManager = remember { McpWidgetBindingManager(store) }
-    val scope = rememberCoroutineScope()
-    val servers = settings.mcpServers
-    var selectedServerId by remember { mutableStateOf(servers.firstOrNull()?.id?.toString().orEmpty()) }
-    var selectedToolName by remember { mutableStateOf("") }
-    var configText by remember { mutableStateOf("") }
-    var serverMenu by remember { mutableStateOf(false) }
-    var toolMenu by remember { mutableStateOf(false) }
-    var confirmConfig by remember { mutableStateOf<McpWidgetConfig?>(null) }
-    var confirmTool by remember { mutableStateOf<McpWidgetToolInfo?>(null) }
-    var validationMessage by remember { mutableStateOf<String?>(null) }
-    var pendingNonce by remember { mutableStateOf<String?>(null) }
-    var widgetIds by remember { mutableStateOf(store.widgetIds().toList()) }
-    val fallbackLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val nonce = pendingNonce ?: return@rememberLauncherForActivityResult
-        pendingNonce = null
-        val id = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-            ?: AppWidgetManager.INVALID_APPWIDGET_ID
-        if (result.resultCode == Activity.RESULT_OK && id != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            val validation = bindingManager.confirmFallback(context, id, nonce)
-            validationMessage = if (validation.valid) "Widget added" else validation.errors.joinToString("; ")
-        } else {
-            bindingManager.cancelPending(nonce)
-            runCatching { AppWidgetManager.getInstance(context).deleteAppWidgetId(id) }
-            validationMessage = "Widget placement was cancelled"
+    val active by mcp.activeTools.collectAsStateWithLifecycle()
+    val servers = settings.mcpServers.filter { it.commonOptions.enable }
+    val widgets by remember(store, manager) {
+        store.changes.map {
+            Triple(store.widgetIds().sorted(), manager.unconfiguredIds(), store.pendingBinding()?.nonce)
         }
-        widgetIds = store.widgetIds().toList()
-        McpWidgetRefreshScheduler.ensureScheduled(context)
-    }
-    val selectedServer = servers.firstOrNull { it.id.toString() == selectedServerId }
-    val tools = selectedServer?.let { mcpManager.getTools(it.id) }.orEmpty()
-    val selectedTool = tools.firstOrNull { it.name == selectedToolName }
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    }.collectAsStateWithLifecycle(
+        initialValue = Triple<List<Int>, List<Int>, String?>(emptyList(), emptyList(), null),
+        minActiveState = Lifecycle.State.RESUMED,
+    )
+    val (installed, available, pending) = widgets
+    var document by rememberSaveable { mutableStateOf("") }
+    var notice by rememberSaveable { mutableStateOf("") }
+    var choosing by remember { mutableStateOf(false) }
+    var confirmation by remember { mutableStateOf<Pair<WidgetReview, Int?>?>(null) }
+    var deleting by remember { mutableStateOf<Int?>(null) }
 
+    fun review(id: Int?) {
+        try {
+            confirmation = reviewWidget(document, servers, active) to id
+            notice = ""
+        } catch (error: IllegalArgumentException) {
+            notice = error.message.orEmpty()
+        }
+    }
+
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
@@ -117,188 +96,150 @@ fun McpWidgetPage() {
         },
         containerColor = CustomColors.topBarColors.containerColor,
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-    ) {
+    ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(padding).imePadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Text(
-                    "Generate a safe rikka.widget/v1 config from a read-only MCP tool, or paste one to review.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            item {
-                Box {
-                    OutlinedTextField(
-                        value = selectedServer?.commonOptions?.name.orEmpty().ifBlank { "Select MCP server" },
-                        onValueChange = {},
-                        readOnly = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("MCP server") },
+                CardGroup(title = { Text("Create a widget") }) {
+                    item(
+                        onClick = { choosing = true },
+                        headlineContent = { Text("Generate from a read-only tool") },
+                        supportingContent = {
+                            Box {
+                                Text("Select a tool or paste a configuration below. Edit arguments and refreshMinutes before review.")
+                                DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
+                                    val choices = servers.flatMap { server ->
+                                        active[server.id].orEmpty()
+                                            .filter { it.enable && it.readOnly && !it.needsApproval }
+                                            .map { server to it }
+                                    }
+                                    if (choices.isEmpty()) {
+                                        Text("Connect a server with read-only tools in MCP settings.", Modifier.padding(16.dp))
+                                    }
+                                    choices.forEach { (server, tool) ->
+                                        DropdownMenuItem(
+                                            text = { Text("${server.commonOptions.name} · ${tool.name}") },
+                                            onClick = {
+                                                document = generateWidgetConfig(server, tool)
+                                                notice = ""
+                                                choosing = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        },
                     )
-                    DropdownMenu(expanded = serverMenu, onDismissRequest = { serverMenu = false }) {
-                        servers.forEach { server ->
-                            DropdownMenuItem(
-                                text = { Text(server.commonOptions.name.ifBlank { server.id.toString() }) },
-                                onClick = {
-                                    selectedServerId = server.id.toString()
-                                    selectedToolName = ""
-                                    serverMenu = false
-                                },
-                            )
-                        }
+                    formItem {
+                        OutlinedTextField(
+                            value = document,
+                            onValueChange = {
+                                if (it.length <= MAX_WIDGET_DOCUMENT_LENGTH) {
+                                    document = it
+                                    notice = ""
+                                } else {
+                                    notice = "Widget configuration is too large"
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 5,
+                            maxLines = 10,
+                            label = { Text("rikka.widget/v1 JSON") },
+                        )
                     }
-                    Box(Modifier.matchParentSize().clickable { serverMenu = true })
                 }
             }
-            item {
-                Box {
-                    OutlinedTextField(
-                        value = selectedTool?.name.orEmpty().ifBlank { "Select MCP tool" },
-                        onValueChange = {},
-                        readOnly = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Tool") },
-                    )
-                    DropdownMenu(expanded = toolMenu, onDismissRequest = { toolMenu = false }) {
-                        tools.forEach { tool ->
-                            DropdownMenuItem(
-                                text = { Text("${tool.name}${if (tool.readOnly) " · read-only" else ""}") },
-                                onClick = { selectedToolName = tool.name; toolMenu = false },
-                            )
-                        }
-                    }
-                    Box(Modifier.matchParentSize().clickable { toolMenu = true })
+            if (pending != null) {
+                item {
+                    Text("Confirm placement in your launcher. A dismissed request expires after 10 minutes.")
+                    TextButton(onClick = {
+                        manager.cancelPending(pending)
+                        notice = MANUAL_PLACEMENT
+                    }) { Text("Cancel pending request") }
                 }
-            }
-            item {
-                Button(
-                    onClick = {
-                        val server = selectedServer
-                        val tool = selectedTool
-                        if (server == null || tool == null) {
-                            validationMessage = "Select an MCP server and tool first"
-                        } else {
-                            val generated = McpWidgetConfig(
-                                template = "digest",
-                                header = WidgetHeader(server.commonOptions.name.ifBlank { tool.name }),
-                                body = "Latest response",
-                                source = McpWidgetSource(serverId = server.id.toString(), toolName = tool.name),
-                            )
-                            configText = JsonInstantPretty.encodeToString(generated)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Generate config") }
-            }
-            item {
-                OutlinedTextField(
-                    value = configText,
-                    onValueChange = { configText = it; validationMessage = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 8,
-                    label = { Text("rikka.widget/v1 config") },
-                )
-            }
-            item {
-                Button(
-                    onClick = {
-                        val config = runCatching { JsonInstant.decodeFromString<McpWidgetConfig>(configText) }.getOrNull()
-                        val server = config?.source?.serverId?.let { id -> servers.firstOrNull { it.id.toString() == id } }
-                        val tool = server?.let { mcpManager.getTools(it.id).firstOrNull { item -> item.name == config.source.toolName } }
-                        val info = toolInfo(server, tool)
-                        if (config == null || info == null) {
-                            validationMessage = "Config must reference a configured MCP server and tool"
-                        } else {
-                            val validation = McpWidgetValidator.validate(config, info)
-                            if (validation.valid) {
-                                confirmConfig = config
-                                confirmTool = info
-                            } else {
-                                validationMessage = validation.errors.joinToString("; ")
+            } else {
+                item {
+                    Button(onClick = { review(null) }, modifier = Modifier.fillMaxWidth()) { Text("Review and add widget") }
+                }
+                if (available.isNotEmpty()) {
+                    item {
+                        CardGroup(title = { Text("Already on your home screen") }) {
+                            available.forEach { id ->
+                                item(onClick = { review(id) }, headlineContent = { Text("Review and bind widget #$id") })
                             }
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Review and add widget") }
+                    }
+                }
             }
-            validationMessage?.let { message ->
-                item { Text(message, color = MaterialTheme.colorScheme.error) }
-            }
-            item { Text("Installed widgets", style = MaterialTheme.typography.titleMedium) }
-            if (widgetIds.isEmpty()) item { Text("No widgets have been added yet") }
-            items(widgetIds, key = { it }) { id ->
-                Card(colors = CardDefaults.cardColors(containerColor = CustomColors.listItemColors.containerColor)) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+            if (notice.isNotBlank()) item { Text(notice) }
+            item {
+                CardGroup(title = { Text("Installed widgets") }) {
+                    if (installed.isEmpty()) item(headlineContent = { Text("No widgets configured") })
+                    installed.forEach { id ->
                         val config = store.getConfig(id)
-                        Column(Modifier.weight(1f)) {
-                            Text(config?.header?.title ?: "MCP widget")
-                            Text("${config?.source?.toolName.orEmpty()} · ${config?.refreshMinutes ?: 0} min")
-                        }
-                        IconButton(onClick = {
-                            McpWidgetRefreshScheduler.cancelWidget(context, id)
-                            store.removeWidget(id)
-                            runCatching { AppWidgetManager.getInstance(context).deleteAppWidgetId(id) }
-                            widgetIds = store.widgetIds().toList()
-                        }) { Icon(HugeIcons.Delete01, "Delete") }
+                        item(
+                            headlineContent = { Text("${config?.header?.title.orEmpty()} #$id") },
+                            supportingContent = { Text("${config?.source?.toolName.orEmpty()} · ${config?.refreshMinutes} min") },
+                            trailingContent = {
+                                TextButton(onClick = { deleting = id }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                            },
+                        )
                     }
                 }
             }
         }
     }
 
-    val config = confirmConfig
-    val tool = confirmTool
-    if (config != null && tool != null) {
+    confirmation?.let { (reviewed, id) ->
         AlertDialog(
-            onDismissRequest = { confirmConfig = null; confirmTool = null },
-            title = { Text("Confirm widget") },
+            onDismissRequest = { confirmation = null },
+            title = { Text(if (id == null) "Add widget?" else "Configure widget #$id?") },
             text = {
-                Text(
-                    "Server: ${servers.firstOrNull { it.id.toString() == config.source.serverId }?.commonOptions?.name.orEmpty()}\n" +
-                        "Tool: ${config.source.toolName}\n" +
-                        "Parameters: ${config.source.arguments}\n" +
-                        "Refresh: ${config.refreshMinutes} minutes\n\n" +
-                        "Only trusted readOnlyHint tools can run in the background.",
-                )
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(reviewed.config.header.title, style = MaterialTheme.typography.titleMedium)
+                    Text(reviewed.details)
+                    Text("This tool will run in the background. Its output will be visible on your home screen.")
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmConfig = null
-                    confirmTool = null
-                    val request = bindingManager.preparePin(context, config, tool, true)
-                    if (request == null) {
-                        validationMessage = "Widget config is no longer valid"
-                    } else if (!bindingManager.requestPreparedPin(context, request)) {
-                        pendingNonce = request.nonce
-                        fallbackLauncher.launch(bindingManager.launcherFallbackIntent(context, request))
-                    } else {
-                        validationMessage = "Confirm placement in your launcher"
+                    confirmation = null
+                    val latest = runCatching {
+                        reviewWidget(document, settingsStore.settingsFlow.value.mcpServers, mcp.activeTools.value)
+                    }.getOrNull()
+                    notice = when {
+                        latest != reviewed -> "The tool or configuration changed. Review it again."
+                        id != null -> {
+                            val bound = manager.confirmAndBind(id, reviewed.config, reviewed.tool, userConfirmed = true)
+                            if (bound) "Widget #$id configured" else "This widget is no longer available."
+                        }
+                        else -> when (manager.requestPin(reviewed, userConfirmed = true)) {
+                            PinResult.REQUESTED -> ""
+                            PinResult.MANUAL -> MANUAL_PLACEMENT
+                            PinResult.REJECTED -> "Check the tool and any pending placement request."
+                        }
                     }
-                    scope.launch { widgetIds = store.widgetIds().toList() }
-                }) { Text("Add") }
+                }) { Text("Confirm") }
             },
-            dismissButton = { TextButton(onClick = { confirmConfig = null; confirmTool = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
         )
     }
-}
 
-private fun toolInfo(server: McpServerConfig?, tool: McpTool?): McpWidgetToolInfo? {
-    if (server == null || tool == null) return null
-    return McpWidgetToolInfo(
-        serverId = server.id.toString(),
-        enabled = server.commonOptions.enable,
-        serverEnabled = server.commonOptions.enable,
-        toolEnabled = tool.enable,
-        needsApproval = tool.needsApproval,
-        name = tool.name,
-        description = tool.description,
-        readOnly = tool.readOnly,
-    )
+    deleting?.let { id ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete widget #$id configuration?") },
+            text = { Text("This clears its data and stops refreshes. Remove the empty widget from your home screen separately.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    manager.delete(id)
+                    deleting = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
 }

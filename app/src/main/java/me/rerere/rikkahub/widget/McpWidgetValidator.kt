@@ -4,7 +4,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import java.util.UUID
 
 /** A deliberately small, declaration-only validator for widget configurations. */
@@ -45,7 +44,7 @@ object McpWidgetValidator {
         if (template == "digest" && config.body.isNullOrBlank()) errors += "digest template requires body"
         config.hero?.let { validateMetric(it, "hero", errors) }
         config.metrics.forEachIndexed { index, metric -> validateMetric(metric, "metrics[$index]", errors) }
-        config.body?.let { validateBindingText(it, "body", errors) }
+        config.body?.takeUnless { it == WIDGET_RESPONSE }?.let { validateBindingText(it, "body", errors) }
         config.footer?.source?.let { validateBindingText(it, "footer.source", errors) }
 
         val source = config.source
@@ -58,6 +57,7 @@ object McpWidgetValidator {
             errors += "trusted MCP tool metadata is required"
         } else {
             if (tool.serverId != source.serverId) errors += "MCP tool belongs to a different server"
+            if (tool.name != source.toolName) errors += "MCP tool name does not match"
             if (!tool.enabled || !tool.serverEnabled) errors += "MCP server is disabled"
             if (!tool.toolEnabled) errors += "MCP tool is disabled"
             if (tool.needsApproval) errors += "MCP tool requires approval"
@@ -80,7 +80,10 @@ object McpWidgetValidator {
             errors += "$prefix.value is missing or too long"
         }
         validateText(metric.label, "$prefix.label", errors)
-        metric.unit?.let { validateText(it, "$prefix.unit", errors) }
+        metric.unit?.let {
+            if (it.length > MCP_WIDGET_MAX_VALUE_LENGTH) errors += "$prefix.unit is too long"
+            validateText(it, "$prefix.unit", errors)
+        }
         validateBindingText(metric.value, "$prefix.value", errors)
     }
 
@@ -91,7 +94,8 @@ object McpWidgetValidator {
             val binding = match.groupValues[1].trim()
             if (!path.matches(binding)) errors += "$prefix has an invalid JSON path"
         }
-        if (value.contains("{{") && placeholder.findAll(value).none()) errors += "$prefix has an invalid placeholder"
+        val literal = placeholder.replace(value, "")
+        if ("{{" in literal || "}}" in literal) errors += "$prefix has an invalid placeholder"
     }
 
     private fun validateText(value: String, prefix: String, errors: MutableList<String>) {

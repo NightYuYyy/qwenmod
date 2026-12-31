@@ -6,157 +6,106 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
+import android.util.TypedValue
+import android.view.View
 import android.widget.RemoteViews
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import androidx.core.graphics.ColorUtils
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.RouteActivity
 import org.koin.java.KoinJavaComponent.getKoin
 import java.text.DateFormat
 import java.util.Date
 
-/** The exported component receives only the platform APPWIDGET_UPDATE callback. */
+/** Non-exported. System lifecycle callbacks only enqueue work, never wait on a network request. */
 class McpWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        val app = context.applicationContext
-        val store = McpWidgetStore(app)
-        val liveIds = manager.getAppWidgetIds(component(app)).toSet()
-        val authorizedIds = ids.filter { it in liveIds }
-        authorizedIds.forEach { id -> updateWidget(app, manager, id, store.getSnapshot(id)) }
-        McpWidgetRefreshScheduler.ensureScheduled(app)
-        val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                if (authorizedIds.any { store.getConfig(it) != null }) {
-                    getKoin().get<McpWidgetRefreshCoordinator>().refreshAll()
-                }
-                authorizedIds.forEach { id ->
-                    if (store.getConfig(id) != null) {
-                        updateWidget(app, AppWidgetManager.getInstance(app), id, store.getSnapshot(id))
-                    }
-                }
-            } finally {
-                pending.finish()
-            }
-        }
+        getKoin().get<McpWidgetBindingManager>().onUpdate(ids.toSet())
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        val store = McpWidgetStore(context)
-        appWidgetIds.forEach {
-            McpWidgetRefreshScheduler.cancelWidget(context, it)
-            store.removeWidget(it)
-        }
-        if (store.widgetIds().isEmpty()) McpWidgetRefreshScheduler.cancel(context)
+        val bindings = getKoin().get<McpWidgetBindingManager>()
+        appWidgetIds.forEach(bindings::delete)
     }
 
     override fun onDisabled(context: Context) {
-        McpWidgetRefreshScheduler.cancel(context)
+        val bindings = getKoin().get<McpWidgetBindingManager>()
+        val live = AppWidgetManager.getInstance(context).getAppWidgetIds(component(context)).toSet()
+        (McpWidgetStore(context).widgetIds() - live).forEach(bindings::delete)
     }
 
     companion object {
-        const val ACTION_OPEN_WIDGET = "me.rerere.rikkahub.widget.OPEN"
+        fun component(context: Context) = ComponentName(context, McpWidgetProvider::class.java)
 
-        fun updateWidget(context: Context, manager: AppWidgetManager, id: Int, snapshot: McpWidgetSnapshot?) {
+        internal fun updateWidget(context: Context, manager: AppWidgetManager, id: Int) {
+            val store = McpWidgetStore(context)
+            val binding = store.binding(id)
+            val config = binding?.config
+            val snapshot = store.getSnapshot(id) ?: McpWidgetSnapshot()
+            val render = snapshot.render
             val views = RemoteViews(context.packageName, R.layout.widget_mcp_fixed)
-            val nonce = McpWidgetStore(context).getBindingNonce(id)
-            val refreshIntent = Intent(context, McpWidgetActionReceiver::class.java)
-                .setAction(McpWidgetActionReceiver.ACTION_REFRESH)
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                .putExtra(McpWidgetActionReceiver.EXTRA_NONCE, nonce)
-            views.setOnClickPendingIntent(
-                R.id.widget_refresh,
-                PendingIntent.getBroadcast(
-                    context,
-                    id * 3,
-                    refreshIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
-            val copyIntent = Intent(context, McpWidgetActionReceiver::class.java)
-                .setAction(McpWidgetActionReceiver.ACTION_COPY)
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                .putExtra(McpWidgetActionReceiver.EXTRA_NONCE, nonce)
-            views.setOnClickPendingIntent(
-                R.id.widget_copy,
-                PendingIntent.getBroadcast(
-                    context,
-                    id * 3 + 1,
-                    copyIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                ),
-            )
-            val openIntent = Intent(context, RouteActivity::class.java)
+            val open = Intent(context, RouteActivity::class.java)
                 .setAction(ACTION_OPEN_WIDGET)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             views.setOnClickPendingIntent(
                 R.id.widget_root,
-                PendingIntent.getActivity(
-                    context,
-                    id * 3 + 2,
-                    openIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                ),
+                PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE),
             )
-            val render = snapshot?.render
-            views.setTextViewText(R.id.widget_title, render?.title ?: "MCP widget")
-            views.setTextViewText(
-                R.id.widget_hero,
-                render?.let { listOf(it.heroLabel, it.heroValue + it.heroUnit) }
-                    ?.filter(String::isNotBlank)?.joinToString("  ").orEmpty(),
-            )
-            views.setTextViewText(
-                R.id.widget_metrics,
-                render?.metrics?.joinToString("  ") { "${it.label}: ${it.value}${it.unit}" }.orEmpty(),
-            )
-            val status = when (snapshot?.status) {
-                McpWidgetSnapshotStatus.STALE -> "Stale data · ${snapshot.errorMessage.orEmpty()}"
-                McpWidgetSnapshotStatus.ERROR -> "Update failed · ${snapshot.errorMessage.orEmpty()}"
-                McpWidgetSnapshotStatus.WAITING, null -> "Waiting for first update"
-                McpWidgetSnapshotStatus.SUCCESS -> snapshot.lastSuccessAt?.let {
-                    "Updated ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it))}"
-                }.orEmpty()
+            fun action(view: Int, name: String, visible: Boolean) {
+                views.setViewVisibility(view, if (visible) View.VISIBLE else View.GONE)
+                if (!visible || binding == null) return
+                val intent = Intent(context, McpWidgetActionReceiver::class.java)
+                    .setAction(name)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                    .putExtra(EXTRA_NONCE, binding.nonce)
+                views.setOnClickPendingIntent(
+                    view,
+                    PendingIntent.getBroadcast(context, id, intent, PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE),
+                )
             }
-            views.setTextViewText(
-                R.id.widget_body,
-                listOf(render?.body.orEmpty(), status).filter(String::isNotBlank).joinToString("\n"),
-            )
-            views.setTextViewText(R.id.widget_footer, render?.footer.orEmpty())
-            render?.let { applyPresentation(context, views, it) }
-            manager.updateAppWidget(id, views)
-        }
+            action(R.id.widget_refresh, ACTION_REFRESH, binding != null)
+            action(R.id.widget_copy, ACTION_COPY, binding != null && render != null)
 
-        private fun applyPresentation(context: Context, views: RemoteViews, render: McpWidgetRenderSnapshot) {
-            val dark = when (render.theme) {
+            val theme = render?.theme ?: config?.presentation?.theme ?: config?.theme
+            val night = when (theme) {
                 "night" -> true
                 "light" -> false
-                else -> (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+                else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
             }
-            val primary = if (dark) 0xfff5f5f5.toInt() else 0xff202124.toInt()
-            val secondary = if (dark) 0xffbdbdbd.toInt() else 0xff4f4f4f.toInt()
-            views.setTextColor(R.id.widget_title, primary)
-            views.setTextColor(R.id.widget_hero, primary)
-            views.setTextColor(R.id.widget_metrics, secondary)
-            views.setTextColor(R.id.widget_body, secondary)
-            views.setTextColor(R.id.widget_footer, secondary)
-            val heroSize = when (render.size) {
-                "2x2" -> 20f
-                "4x4" -> 30f
-                else -> 26f
-            }
-            views.setTextViewTextSize(R.id.widget_hero, android.util.TypedValue.COMPLEX_UNIT_SP, heroSize)
-            if (render.template == "status") {
-                views.setTextViewText(R.id.widget_hero, "")
-                views.setTextViewText(R.id.widget_metrics, "")
-            }
-            val background = render.background?.let { runCatching { Color.parseColor(it) }.getOrNull() }
-                ?: if (dark) 0xff202124.toInt() else 0xfff5f5f5.toInt()
+            val surface = if (night) 0xff202124.toInt() else 0xfff5f5f5.toInt()
+            val background = (render?.background ?: config?.background)?.let {
+                ColorUtils.compositeColors(Color.parseColor(it), surface)
+            } ?: surface
+            val foreground = if (ColorUtils.calculateLuminance(background) > 0.179) Color.BLACK else Color.WHITE
             views.setInt(R.id.widget_root, "setBackgroundColor", background)
+            views.setTextColor(R.id.widget_refresh, foreground)
+            views.setTextColor(R.id.widget_copy, foreground)
+            fun text(view: Int, value: String) {
+                views.setTextViewText(view, value)
+                views.setTextColor(view, foreground)
+                views.setViewVisibility(view, if (value.isBlank() && view != R.id.widget_body) View.GONE else View.VISIBLE)
+            }
+            text(R.id.widget_title, render?.title ?: config?.header?.title ?: "MCP widget #$id")
+            text(R.id.widget_hero, render?.heroText().orEmpty())
+            text(R.id.widget_metrics, render?.metricsText().orEmpty())
+            val body = if (binding == null) {
+                "Tap to configure widget #$id"
+            } else {
+                listOf(snapshot.statusText(), render?.body.orEmpty()).filter(String::isNotBlank).joinToString("\n")
+            }
+            text(R.id.widget_body, body)
+            text(R.id.widget_footer, snapshot.footerText { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)) })
+            val size = render?.size ?: config?.presentation?.size ?: config?.size
+            val heroSize = when (size) {
+                "2x2" -> 18f
+                "4x4" -> 30f
+                else -> 23f
+            }
+            views.setTextViewTextSize(R.id.widget_hero, TypedValue.COMPLEX_UNIT_SP, heroSize)
+            views.setInt(R.id.widget_metrics, "setMaxLines", if (size == "4x4") 4 else 1)
+            manager.updateAppWidget(id, views)
         }
-
-        fun component(context: Context) = ComponentName(context, McpWidgetProvider::class.java)
     }
 }

@@ -1,8 +1,15 @@
 package me.rerere.rikkahub.widget
 
+import io.modelcontextprotocol.kotlin.sdk.types.Tool
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.mcp.mergeTools
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,32 +25,32 @@ class McpWidgetValidationTest {
     )
 
     @Test fun `accepts read only schema and rejects approval`() {
-        val good = McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true, readOnly = true))
+        val good = McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true, name = "server_status", readOnly = true))
         assertTrue(good.valid)
         val bad = McpWidgetValidator.validate(
             config(),
-            McpWidgetToolInfo(server, true, needsApproval = true, readOnly = true)
+            McpWidgetToolInfo(server, true, needsApproval = true, name = "server_status", readOnly = true)
         )
         assertFalse(bad.valid)
     }
 
     @Test fun `rejects unknown schema and unsafe values`() {
         val invalid = config().copy(schema = "other", body = "<script>alert(1)</script>")
-        val result = McpWidgetValidator.validate(invalid, McpWidgetToolInfo(server, true, readOnly = true))
+        val result = McpWidgetValidator.validate(invalid, McpWidgetToolInfo(server, true, name = "server_status", readOnly = true))
         assertFalse(result.valid)
         assertTrue(result.errors.any { it.contains("schema") })
         assertTrue(result.errors.any { it.contains("unsafe") })
     }
 
     @Test fun `requires trusted read only metadata without scanning prose`() {
-        assertFalse(McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true)).valid)
+        assertFalse(McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true, name = "server_status")).valid)
         assertTrue(
             McpWidgetValidator.validate(
                 config(),
                 McpWidgetToolInfo(
                     server,
                     true,
-                    name = "update_status",
+                    name = "server_status",
                     description = "Updates output settings for display",
                     readOnly = true,
                 ),
@@ -52,7 +59,7 @@ class McpWidgetValidationTest {
         assertFalse(
             McpWidgetValidator.validate(
                 config(),
-                McpWidgetToolInfo(server, true, name = "read_status", readOnly = false),
+                McpWidgetToolInfo(server, true, name = "server_status", readOnly = false),
             ).valid,
         )
     }
@@ -108,7 +115,7 @@ class McpWidgetValidationTest {
             metrics = emptyList(),
             body = "State: {{state}}",
         )
-        val validation = McpWidgetValidator.validate(configured, McpWidgetToolInfo(server, true, readOnly = true))
+        val validation = McpWidgetValidator.validate(configured, McpWidgetToolInfo(server, true, name = "server_status", readOnly = true))
         assertTrue(validation.valid)
         val rendered = renderMcpWidget(
             configured,
@@ -116,7 +123,10 @@ class McpWidgetValidationTest {
             now = 12,
         ).getOrThrow()
         assertEquals("status", rendered.template)
+        assertEquals("light", rendered.theme)
+        assertEquals("2x2", rendered.size)
         assertEquals("#ffeecc", rendered.background)
+        assertEquals(rendered, rendered.toSnapshot().toRenderState())
         assertEquals(12L, rendered.updatedAt ?: -1L)
     }
 
@@ -127,11 +137,67 @@ class McpWidgetValidationTest {
         assertTrue(plain is McpWidgetResult.PlainText)
     }
 
-    @Test fun `groups equivalent bindings for one refresh call`() {
-        val same = config()
-        val differentPresentation = same.copy(theme = "light")
-        val groups = groupMcpWidgetBindings(mapOf(1 to same, 2 to same, 3 to differentPresentation))
-        assertEquals(2, groups.size)
-        assertEquals(2, groups.first { it.any { pair -> pair.first == 1 } }.size)
+    @Test
+    fun `only a matching current readOnlyHint grants access even with prior stored metadata`() {
+        fun discovered(annotations: JsonObject?): Tool = Json.decodeFromJsonElement(
+            buildJsonObject {
+                put("name", "read_status")
+                put("description", "output settings update")
+                put("inputSchema", buildJsonObject { put("type", "object") })
+                if (annotations != null) put("annotations", annotations)
+            },
+        )
+        val readOnly = discovered(buildJsonObject { put("readOnlyHint", true) })
+        val hinted = mergeTools(emptyList(), listOf(readOnly)).single()
+        assertTrue(hinted.readOnly)
+        assertEquals(hinted.name, review(tool = hinted).tool.name)
+        for (annotation in listOf(null, buildJsonObject { }, buildJsonObject { put("readOnlyHint", false) })) {
+            val missing = mergeTools(listOf(hinted), listOf(discovered(annotation))).single()
+            assertFalse(missing.readOnly)
+            assertTrue(runCatching { review(tool = missing) }.isFailure)
+        }
+        val trusted = review()
+        assertFalse(McpWidgetValidator.validate(trusted.config, trusted.tool.copy(name = "other")).valid)
+        assertFalse(McpWidgetValidator.validate(trusted.config, trusted.tool.copy(serverId = "other")).valid)
+        assertFalse(McpWidgetValidator.validate(trusted.config, null).valid)
+        assertTrue(runCatching { review(tool = hinted.copy(needsApproval = true)) }.isFailure)
+        assertTrue(runCatching { review(tool = hinted.copy(enable = false)) }.isFailure)
+    }
+
+    @Test
+    fun `pasted configs cannot omit the version or assert authorization`() {
+        val source = Json.parseToJsonElement(document).jsonObject
+        for (bad in listOf(
+            JsonObject(source - "schema").toString(),
+            document.replace(MCP_WIDGET_SCHEMA, "unknown"),
+            JsonObject(source + ("readOnly" to JsonPrimitive(true))).toString(),
+            " ".repeat(MAX_WIDGET_DOCUMENT_LENGTH) + document,
+            "not JSON",
+        )) {
+            assertTrue(runCatching { review(bad) }.isFailure)
+        }
+        val trusted = review()
+        for (invalid in listOf(
+            trusted.config.copy(refreshMinutes = 14),
+            trusted.config.copy(refreshMinutes = 1441),
+            trusted.config.copy(background = "url(unsafe)"),
+            trusted.config.copy(body = "{{valid}} {{oops"),
+        )) {
+            assertFalse(McpWidgetValidator.validate(invalid, trusted.tool).valid)
+        }
+    }
+
+    @Test
+    fun `generated digest shows JSON and plain text instead of a static caption`() {
+        val config = review().config
+        for (text in listOf("""{"value":3}""", "Running")) {
+            val result = parseMcpWidgetResult(listOf(UIMessagePart.Text(text)))
+            assertEquals(text, renderMcpWidget(config, result, 100).getOrThrow().body)
+        }
+        val longText = "a".repeat(MCP_WIDGET_MAX_VALUE_LENGTH + 1)
+        val truncated = parseMcpWidgetResult(listOf(UIMessagePart.Text(longText))) as McpWidgetResult.PlainText
+        assertEquals(MCP_WIDGET_MAX_VALUE_LENGTH, truncated.value.length)
+        val oversized = parseMcpWidgetResult(listOf(UIMessagePart.Text("你好")), maxBytes = 5) as McpWidgetResult.Error
+        assertEquals(McpWidgetErrorCode.RESPONSE_TOO_LARGE, oversized.code)
     }
 }

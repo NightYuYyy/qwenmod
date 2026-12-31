@@ -1,73 +1,97 @@
 package me.rerere.rikkahub.widget
 
 import android.content.Context
-import android.appwidget.AppWidgetManager
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import org.koin.java.KoinJavaComponent.getKoin
 import java.util.concurrent.TimeUnit
-import androidx.work.workDataOf
 
-private const val MCP_WIDGET_WORK_ID_KEY = "widget_id"
+private const val IDS = "widget_ids"
+private const val INTERVAL = "refresh_minutes"
+private const val EXPIRE_PIN = "expire_pin"
+
+/** Resolve live IDs at execution time. Avoid initializing MCP for empty or cancelled batches. */
+internal suspend fun McpWidgetStore.refreshPlacedWidgets(
+    host: WidgetHost,
+    requested: Set<Int>?,
+    minutes: Int,
+    coordinator: () -> McpWidgetRefreshCoordinator,
+) {
+    val ids = host.liveIds().filterTo(mutableSetOf()) { id ->
+        val config = getConfig(id) ?: return@filterTo false
+        if (requested != null) id in requested else config.refreshMinutes == minutes
+    }
+    if (ids.isEmpty()) return
+    val outcomes = coordinator().refreshAll(widgetIds = ids)
+    val live = host.liveIds()
+    outcomes.filter { it.widgetId in live }.forEach { host.render(it.widgetId) }
+}
 
 class McpWidgetRefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext
-        val store = McpWidgetStore(app)
-        if (store.widgetIds().isEmpty()) return Result.success()
-        return runCatching {
-            val id = inputData.getInt(MCP_WIDGET_WORK_ID_KEY, AppWidgetManager.INVALID_APPWIDGET_ID)
-            if (id == AppWidgetManager.INVALID_APPWIDGET_ID) {
-                getKoin().get<McpWidgetRefreshCoordinator>().refreshAll()
-            } else {
-                if (store.getConfig(id) == null) return@runCatching
-                getKoin().get<McpWidgetRefreshCoordinator>().refreshWidget(id)
+        val store = getKoin().get<McpWidgetStore>()
+        if (inputData.getBoolean(EXPIRE_PIN, false)) {
+            store.pendingBinding() // Removes an expired request, never a newer valid one.
+            return Result.success()
+        }
+        val host = AndroidWidgetHost(app)
+        val requested = inputData.getIntArray(IDS)?.toSet()
+        val minutes = inputData.getInt(INTERVAL, 0)
+        return try {
+            if (requested == null && minutes == 0) {
+                // Replace previous builds' minimum-interval and per-ID jobs on their next wake.
+                getKoin().get<McpWidgetBindingManager>().onUpdate(host.liveIds())
+                val oldId = inputData.getInt("widget_id", 0)
+                val suffix = if (oldId > 0) "-$oldId" else ""
+                WorkManager.getInstance(app).cancelUniqueWork("mcp-widget-refresh$suffix")
+                return Result.success()
             }
-            val manager = android.appwidget.AppWidgetManager.getInstance(app)
-            val ids = if (id == AppWidgetManager.INVALID_APPWIDGET_ID) store.widgetIds() else setOf(id)
-            ids.forEach { widgetId ->
-                McpWidgetProvider.updateWidget(app, manager, widgetId, store.getSnapshot(widgetId))
-            }
-        }.fold({ Result.success() }, { Result.retry() })
+            store.refreshPlacedWidgets(host, requested, minutes) { getKoin().get<McpWidgetRefreshCoordinator>() }
+            Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.retry()
+        }
     }
 }
 
-object McpWidgetRefreshScheduler {
-    private const val UNIQUE_WORK_PREFIX = "mcp-widget-refresh-"
-    private const val LEGACY_UNIQUE_WORK = "mcp-widget-refresh"
+/** One periodic batch per distinct interval so equal widgets always share a refresh pass. */
+internal object McpWidgetRefreshScheduler {
+    private fun name(minutes: Int) = "mcp-widget-interval-$minutes"
 
-    fun ensureScheduled(context: Context) {
-        val app = context.applicationContext
-        if (McpWidgetStore(app).widgetIds().isEmpty()) return
-        WorkManager.getInstance(app).cancelUniqueWork(LEGACY_UNIQUE_WORK)
-        val store = McpWidgetStore(app)
-        store.bindings().forEach { (widgetId, config) ->
-            val interval = config.refreshMinutes.toLong()
-                .coerceIn(MCP_WIDGET_MIN_REFRESH_MINUTES.toLong(), MCP_WIDGET_MAX_REFRESH_MINUTES.toLong())
-            val request = PeriodicWorkRequestBuilder<McpWidgetRefreshWorker>(interval, TimeUnit.MINUTES)
-                .setInputData(workDataOf(MCP_WIDGET_WORK_ID_KEY to widgetId))
-                .build()
-            WorkManager.getInstance(app).enqueueUniquePeriodicWork(
-                "$UNIQUE_WORK_PREFIX$widgetId",
-                ExistingPeriodicWorkPolicy.UPDATE,
-                request,
-            )
-        }
+    fun schedule(context: Context, minutes: Int) {
+        val interval = minutes.coerceIn(MCP_WIDGET_MIN_REFRESH_MINUTES, MCP_WIDGET_MAX_REFRESH_MINUTES).toLong()
+        val request = PeriodicWorkRequestBuilder<McpWidgetRefreshWorker>(interval, TimeUnit.MINUTES)
+            .setInitialDelay(interval, TimeUnit.MINUTES)
+            .setInputData(workDataOf(INTERVAL to minutes))
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(name(minutes), ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
-    fun cancel(context: Context) {
-        val app = context.applicationContext
-        McpWidgetStore(app).widgetIds().forEach { id ->
-            cancelWidget(app, id)
-        }
+    fun cancel(context: Context, minutes: Int) {
+        WorkManager.getInstance(context).cancelUniqueWork(name(minutes))
     }
 
-    fun cancelWidget(context: Context, widgetId: Int) {
-        WorkManager.getInstance(context.applicationContext)
-            .cancelUniqueWork("$UNIQUE_WORK_PREFIX$widgetId")
+    fun refreshNow(context: Context, ids: Set<Int>) {
+        val request = OneTimeWorkRequestBuilder<McpWidgetRefreshWorker>()
+            .setInputData(workDataOf(IDS to ids.toIntArray()))
+            .build()
+        WorkManager.getInstance(context).enqueue(request)
     }
 
+    fun scheduleExpiry(context: Context) {
+        val request = OneTimeWorkRequestBuilder<McpWidgetRefreshWorker>()
+            .setInitialDelay(PENDING_BINDING_TTL_MS, TimeUnit.MILLISECONDS)
+            .setInputData(workDataOf(EXPIRE_PIN to true))
+            .build()
+        WorkManager.getInstance(context).enqueue(request)
+    }
 }

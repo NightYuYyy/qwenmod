@@ -148,7 +148,7 @@ import me.rerere.rikkahub.ui.pages.stats.StatsPage
 import me.rerere.rikkahub.ui.pages.translator.TranslatorPage
 import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
-import me.rerere.rikkahub.widget.McpWidgetProvider
+import me.rerere.rikkahub.widget.ACTION_OPEN_WIDGET
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.SharedFileIntentPolicy
 import me.rerere.rikkahub.utils.isAllowedSharedFileUri
@@ -157,6 +157,9 @@ import me.rerere.rikkahub.utils.openUsageAccessSettings
 import org.koin.android.ext.android.inject
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
+
+internal fun widgetDestination(action: String?): Screen? =
+    if (action == ACTION_OPEN_WIDGET) Screen.McpWidget else null
 
 private const val TAG = "RouteActivity"
 private const val ACTION_TRANSLATE = "me.rerere.rikkahub.action.TRANSLATE"
@@ -271,7 +274,6 @@ class RouteActivity : ComponentActivity() {
             return
         }
         val destination = when (intent.action) {
-            McpWidgetProvider.ACTION_OPEN_WIDGET -> Screen.McpWidget
             ACTION_TRANSLATE -> Screen.Translator()
             ACTION_TRANSLATE_TEXT -> Screen.Translator(
                 initialText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty(),
@@ -289,7 +291,7 @@ class RouteActivity : ComponentActivity() {
             Intent.ACTION_PROCESS_TEXT -> Screen.ShareHandler(
                 text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty(),
             )
-            else -> mediaCreationDestination(intent)
+            else -> widgetDestination(intent.action) ?: mediaCreationDestination(intent)
                 ?: intent.getStringExtra(EXTRA_CONVERSATION_ID)?.asConversationId()?.let { conversationId ->
                     val messageId = intent.getStringExtra(EXTRA_MESSAGE_ID)?.asConversationId()
                     val chat = Screen.Chat(conversationId, nodeId = messageId)

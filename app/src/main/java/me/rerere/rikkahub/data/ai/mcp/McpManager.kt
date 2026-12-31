@@ -14,8 +14,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -129,11 +131,17 @@ class McpManager(
     fun isServerConnected(serverId: Uuid): Boolean = sessionRegistry.isConnected(serverId)
 
     /** Gives background consumers the same bounded recovery path used before chat tool calls. */
-    suspend fun ensureServerConnected(serverId: Uuid): McpStatus {
-        if (isServerConnected(serverId)) return McpStatus.Connected
+    internal suspend fun ensureServerConnected(serverId: Uuid) {
+        // On cold start the asynchronous settings collector may not have registered this session yet.
+        if (syncingStatus.value[serverId] == null) {
+            withTimeoutOrNull(2_000L) { sessionRegistry.getStatus(serverId).first { it != McpStatus.Idle } }
+        }
         sessionRegistry.recoverDisconnected(listOf(serverId))
-        return syncingStatus.value[serverId] ?: McpStatus.Idle
     }
+
+    /** Keep protocol errors distinct from normal chat text and avoid storing widget images. */
+    internal suspend fun callReadOnlyTool(serverId: Uuid, toolName: String, args: JsonObject): CallToolResult =
+        sessionRegistry.callTool(serverId, toolName, args, requireReadOnly = true)
 
     fun getStatus(config: McpServerConfig): Flow<McpStatus> = sessionRegistry.getStatus(config.id)
 

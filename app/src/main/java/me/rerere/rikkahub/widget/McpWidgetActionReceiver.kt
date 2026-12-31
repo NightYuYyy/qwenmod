@@ -1,115 +1,75 @@
 package me.rerere.rikkahub.widget
 
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import org.koin.java.KoinJavaComponent.getKoin
 
-/** Non-exported receiver for all widget-originated custom actions. */
-class McpWidgetActionReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        val app = context.applicationContext
-        val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-        val nonce = intent.getStringExtra(EXTRA_NONCE) ?: return
-        val store = McpWidgetStore(app)
-        if (id == AppWidgetManager.INVALID_APPWIDGET_ID || nonce.isNullOrBlank() ||
-            !isLiveWidget(app, id) || store.getBindingNonce(id) != nonce) return
+internal class AndroidWidgetHost(context: Context) : WidgetHost {
+    private val app = context.applicationContext
+    private val manager = AppWidgetManager.getInstance(app)
+    private val provider = McpWidgetProvider.component(app)
 
-        when (intent.action) {
-            ACTION_REFRESH -> {
-                if (!store.tryAcquireRefresh(id)) return
-                val pending = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        getKoin().get<McpWidgetRefreshCoordinator>().refreshWidget(id)
-                        McpWidgetProvider.updateWidget(
-                            app,
-                            AppWidgetManager.getInstance(app),
-                            id,
-                            store.getSnapshot(id),
-                        )
-                    } finally {
-                        pending.finish()
-                    }
-                }
-            }
-            ACTION_COPY -> {
-                val snapshot = store.getSnapshot(id)
-                val render = snapshot?.render ?: return
-                val text = listOf(
-                    render.title,
-                    render.heroValue + render.heroUnit,
-                    render.metrics.joinToString("  ") { "${it.label}: ${it.value}${it.unit}" },
-                    render.body,
-                    render.footer,
-                ).filter(String::isNotBlank).joinToString("\n")
-                app.getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(android.content.ClipData.newPlainText(render.title, text.take(MCP_WIDGET_MAX_RESPONSE_BYTES)))
-            }
+    override val supportsPin: Boolean get() = manager.isRequestPinAppWidgetSupported
+    override fun liveIds(): Set<Int> = manager.getAppWidgetIds(provider).toSet()
+
+    override fun requestPin(nonce: String): Boolean {
+        // The launcher fills in EXTRA_APPWIDGET_ID on success. Keep the target, action and
+        // unique data fixed, and grant this one-shot callback only to the system pin request.
+        val intent = Intent(app, McpWidgetPinReceiver::class.java)
+            .setAction(ACTION_PINNED)
+            .setData(Uri.parse(pinCallbackUri(nonce)))
+            .putExtra(EXTRA_NONCE, nonce)
+        val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val callback = PendingIntent.getBroadcast(app, 0, intent, PendingIntent.FLAG_ONE_SHOT or mutable)
+        var accepted = false
+        try {
+            // Android sends no callback for a dismissed launcher dialog.
+            McpWidgetRefreshScheduler.scheduleExpiry(app)
+            accepted = manager.requestPinAppWidget(provider, Bundle.EMPTY, callback)
+            return accepted
+        } finally {
+            if (!accepted) callback.cancel()
         }
     }
 
-    private fun isLiveWidget(context: Context, id: Int): Boolean =
-        AppWidgetManager.getInstance(context)
-            .getAppWidgetIds(McpWidgetProvider.component(context)).contains(id)
+    override fun render(id: Int) = McpWidgetProvider.updateWidget(app, manager, id)
+    override fun schedule(minutes: Int) = McpWidgetRefreshScheduler.schedule(app, minutes)
+    override fun cancel(minutes: Int) = McpWidgetRefreshScheduler.cancel(app, minutes)
+    override fun refresh(ids: Set<Int>) = McpWidgetRefreshScheduler.refreshNow(app, ids)
 
-    companion object {
-        const val ACTION_REFRESH = "me.rerere.rikkahub.widget.REFRESH"
-        const val ACTION_COPY = "me.rerere.rikkahub.widget.COPY"
-        const val EXTRA_NONCE = "me.rerere.rikkahub.widget.NONCE"
+    override fun copy(text: String) {
+        app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("MCP widget", text))
     }
 }
 
-/** Handles only the immutable, nonce-bound callback created by requestPinAppWidget. */
+class McpWidgetActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.component != ComponentName(context, McpWidgetActionReceiver::class.java)) return
+        getKoin().get<McpWidgetBindingManager>().onAction(
+            intent.action,
+            intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID),
+            intent.getStringExtra(EXTRA_NONCE),
+        )
+    }
+}
+
 class McpWidgetPinReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_PINNED) return
-        val app = context.applicationContext
-        val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-        val nonce = intent.getStringExtra(EXTRA_NONCE) ?: return
-        val store = McpWidgetStore(app)
-        val pending = store.pendingBinding()
-        if (pending == null || pending.nonce != nonce || id == AppWidgetManager.INVALID_APPWIDGET_ID || !isLiveWidget(app, id)) {
-            store.clearPendingBinding(nonce)
-            return
-        }
-        store.takePendingBinding(nonce)
-        val validation = McpWidgetBindingManager(store).confirmAndBind(
-            appWidgetId = id,
-            config = pending.config,
-            tool = pending.tool,
-            userConfirmed = true,
-            nonce = nonce,
+        if (intent.component != ComponentName(context, McpWidgetPinReceiver::class.java)) return
+        getKoin().get<McpWidgetBindingManager>().onPinned(
+            intent.action,
+            intent.dataString,
+            intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID),
+            intent.getStringExtra(EXTRA_NONCE),
         )
-        if (!validation.valid) return
-        McpWidgetRefreshScheduler.ensureScheduled(app)
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                getKoin().get<McpWidgetRefreshCoordinator>().refreshWidget(id)
-                McpWidgetProvider.updateWidget(
-                    app,
-                    AppWidgetManager.getInstance(app),
-                    id,
-                    store.getSnapshot(id),
-                )
-            } finally {
-                pendingResult.finish()
-            }
-        }
-    }
-
-    private fun isLiveWidget(context: Context, id: Int): Boolean =
-        AppWidgetManager.getInstance(context)
-            .getAppWidgetIds(McpWidgetProvider.component(context)).contains(id)
-
-    companion object {
-        const val ACTION_PINNED = "me.rerere.rikkahub.widget.PINNED"
-        const val EXTRA_NONCE = "me.rerere.rikkahub.widget.NONCE"
     }
 }

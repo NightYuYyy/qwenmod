@@ -104,10 +104,8 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                     BackButton()
                 },
                 actions = {
-                    IconButton(
-                        onClick = { navController.navigate(Screen.McpWidget) },
-                    ) {
-                        Icon(HugeIcons.McpServer, "MCP widgets")
+                    TextButton(onClick = { navController.navigate(Screen.McpWidget) }) {
+                        Text("Widgets")
                     }
                     IconButton(
                         onClick = {
