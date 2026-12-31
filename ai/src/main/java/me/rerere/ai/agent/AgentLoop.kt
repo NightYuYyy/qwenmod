@@ -191,18 +191,20 @@ var recoveryAttempts = 0
     ): Pair<UIMessage, Boolean> {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
-        val stepStart = base.copy(usage = null, generationTimeMs = null)
+        val stepStart = base.copy(usage = null, generationTimeMs = null, streamInterrupted = false)
         var latest = stepStart
+        var lastPreview: UIMessage? = null
+        var firstChunk: TimeMark? = null
+        val retry = request.retry.copy(retryOn = { firstChunk == null && request.retry.retryOn(it) })
         var interrupted = false
         try {
             coroutineScope {
                 val work = launch {
-                    latest = withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
+                    latest = withRetry(retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                         // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
                         // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
                         val handler = StreamChunkHandler(params.model)
                         var attempt = stepStart
-                        var firstChunk: TimeMark? = null
                         request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                             try {
                                 val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
@@ -211,7 +213,10 @@ var recoveryAttempts = 0
                                     attempt = attempt.guardOutputLimit(chunk.finishReason, base.parts.size)
                                 }
                                 latest = attempt
-                                preview(attempt.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
+                                lastPreview = preview(
+                                    attempt.withStepStats(base, mark.elapsedNow()),
+                                    newPartsFrom = base.parts.size,
+                                )
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Throwable) {
@@ -236,6 +241,20 @@ var recoveryAttempts = 0
             return latest to interrupted
         } catch (e: StreamChunkHandlingException) {
             throw e.cause
+        } catch (e: java.io.IOException) {
+            val partial = lastPreview ?: latest
+            if (firstChunk != null) {
+                val cleaned = partial.copy(
+                    parts = partial.parts.filterNot { it is UIMessagePart.Tool && !it.isExecuted },
+                    streamInterrupted = true,
+                    finishedAt = null,
+                )
+                update(hooks.finishStep(cleaned, newPartsFrom = base.parts.size).copy(
+                    streamInterrupted = true,
+                    finishedAt = null,
+                ))
+            }
+            throw e
         }
     }
 
@@ -479,8 +498,10 @@ var recoveryAttempts = 0
     }
 
     // 生成中途的内容只发给调用方，这一步结束前循环内部一直基于原始内容合并
-    private suspend fun preview(generating: UIMessage, newPartsFrom: Int) {
-        events.emit(AgentEvent.MessageUpdated(hooks.previewStep(generating, newPartsFrom)))
+    private suspend fun preview(generating: UIMessage, newPartsFrom: Int): UIMessage {
+        val rendered = hooks.previewStep(generating, newPartsFrom)
+        events.emit(AgentEvent.MessageUpdated(rendered))
+        return rendered
     }
 
     private suspend fun finish(reason: AgentFinishReason) {

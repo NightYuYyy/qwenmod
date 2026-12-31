@@ -29,9 +29,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.EOFException
 
 class ResponseApiStreamDecoderTest {
     private val api = ResponseAPI(OkHttpClient())
+
+    @Test
+    fun `bare EOF without a terminal response event is rejected`() {
+        val decoder = ResponseApiStreamDecoder()
+
+        assertThrows(EOFException::class.java) { decoder.onClosed() }
+    }
 
     @Test
     fun `incomplete response should preserve terminal metadata and usage`() {

@@ -632,7 +632,7 @@ class AgentLoopTest {
     }
 
     @Test
-    fun `stream retry starts the step over and keeps the message id`() = runTest {
+    fun `stream retry is gated after the first chunk and preserves partial content`() = runTest {
         provider.stream {
             text("partial")
             throw IOException("connection reset")
@@ -642,15 +642,66 @@ class AgentLoopTest {
             finish()
         }
 
+        val events = mutableListOf<AgentEvent>()
+        val error = runCatching {
+            runAgent(request(retry = RetryPolicy.NETWORK), hooks).collect { events += it }
+        }.exceptionOrNull()
+
+        assertTrue(error is IOException)
+        assertEquals(1, provider.requests.size)
+        val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
+        assertEquals(listOf("partial"), interrupted.texts())
+        assertTrue(interrupted.streamInterrupted)
+    }
+
+    @Test
+    fun `stream retry remains enabled before the first chunk`() = runTest {
+        provider.stream { throw IOException("connection reset") }
+        provider.stream {
+            text("full")
+            finish()
+        }
+
         val events = runToEnd(request(retry = RetryPolicy.NETWORK))
 
         val retrying = events.filterIsInstance<AgentEvent.Retrying>().single()
         assertEquals(1, retrying.attempt.retry)
-        assertEquals(3, retrying.attempt.maxRetries)
-        val finished = events.finished()
-        assertEquals(listOf("full"), finished.message.texts())
-        assertEquals(setOf(finished.message.id), events.messageIds())
+        assertEquals(listOf("full"), events.finished().message.texts())
         assertEquals(2, provider.requests.size)
+    }
+
+    @Test
+    fun `stream interruption drops pending tools but keeps executed tools`() = runTest {
+        val executed = UIMessagePart.Tool(
+            toolCallId = "done",
+            toolName = "search",
+            input = "{}",
+            output = ok(),
+        )
+        provider.stream {
+            text("partial")
+            toolCall("pending", "search")
+            throw IOException("connection reset")
+        }
+
+        val events = mutableListOf<AgentEvent>()
+        val error = runCatching {
+            runAgent(
+                request(
+                    messages = listOf(UIMessage.user("hi"), assistant(executed)),
+                    tools = listOf(tool("search")),
+                    retry = RetryPolicy.NETWORK,
+                ),
+                hooks,
+            ).collect { events += it }
+        }.exceptionOrNull()
+
+        assertTrue(error is IOException)
+        val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
+        assertTrue(interrupted.streamInterrupted)
+        assertTrue(interrupted.parts.any { it is UIMessagePart.Tool && it.toolCallId == "done" })
+        assertTrue(interrupted.parts.none { it is UIMessagePart.Tool && it.toolCallId == "pending" })
+        assertEquals(1, provider.requests.size)
     }
 
     @Test
