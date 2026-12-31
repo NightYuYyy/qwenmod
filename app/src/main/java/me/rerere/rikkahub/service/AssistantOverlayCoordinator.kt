@@ -50,8 +50,12 @@ class AssistantOverlayCoordinator(
     fun onVoiceSessionConversationBound(sessionToken: Any, conversationId: Uuid) {
         _state.update { state ->
             val session = state.activeSession
-            if (session?.sessionToken === sessionToken) state.copy(activeSession = session.copy(conversationId = conversationId))
-            else state
+            if (session?.sessionToken ===
+                sessionToken) {
+                state.copy(activeSession = session.copy(conversationId = conversationId))
+            } else {
+                state
+            }
         }
         val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
         publishPresence(
@@ -66,8 +70,11 @@ class AssistantOverlayCoordinator(
     fun onVoiceSessionMinimizedChanged(sessionToken: Any, minimized: Boolean) {
         _state.update { state ->
             val session = state.activeSession
-            if (session?.sessionToken === sessionToken) state.copy(activeSession = session.copy(minimized = minimized))
-            else state
+            if (session?.sessionToken === sessionToken) {
+                state.copy(activeSession = session.copy(minimized = minimized))
+            } else {
+                state
+            }
         }
         val session = _state.value.activeSession?.takeIf { it.sessionToken === sessionToken } ?: return
         publishPresence(
@@ -150,7 +157,9 @@ class AssistantOverlayCoordinator(
     }
 
     internal fun screenHidden(acting: StateFlow<Boolean>, picking: StateFlow<Boolean>) = combine(
-        state.map { it.capturingOverlayScreen }.distinctUntilChanged(), acting, picking,
+        state.map { it.capturingOverlayScreen }.distinctUntilChanged(),
+        acting,
+        picking,
     ) { _, _, _ ->
         // The other owner may have acquired a lease before this collector drains a release.
         state.value.capturingOverlayScreen || acting.value || picking.value

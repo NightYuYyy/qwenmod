@@ -44,7 +44,7 @@ internal data class NotificationPresence(
  * Presence published by [AssistantOverlayCoordinator]. Revision and timestamp make a snapshot
  * self-describing, so a callback captured for an older overlay cannot be reused for a new chat.
  */
-internal data class NotificationPresenceSnapshot(
+data class NotificationPresenceSnapshot(
     val conversationId: Uuid? = null,
     val revision: Long = 0L,
     val timestampMillis: Long = 0L,
@@ -55,7 +55,7 @@ internal data class NotificationPresenceSnapshot(
     val reachable: Boolean get() = visible && attached && conversationId != null
     val visual: Boolean get() = reachable
 
-    fun toPolicyPresence(): NotificationPresence = NotificationPresence(
+    internal fun toPolicyPresence(): NotificationPresence = NotificationPresence(
         conversationId = conversationId,
         revision = revision,
         timestampMillis = timestampMillis,
@@ -96,4 +96,3 @@ internal fun NotificationSilencePolicy(
     presence.reachable && sameConversation && (presence.visual || systemAudible) -> NotificationSilence.SILENT
     else -> NotificationSilence.NORMAL
 }
-

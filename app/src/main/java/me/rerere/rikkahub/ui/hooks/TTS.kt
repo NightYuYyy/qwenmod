@@ -16,7 +16,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import me.rerere.tts.model.PlaybackState
@@ -161,7 +160,7 @@ private class CustomTtsStateImpl(
 
     init {
         scope.launch {
-            controller.isSpeaking.distinctUntilChanged().collect { speaking ->
+            controller.isSpeaking.collect { speaking ->
                 if (speaking) {
                     _audioFocusGranted.value =
                         audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED

@@ -162,4 +162,3 @@ class NotificationSilencePolicyTest {
         assertTrue(coordinator.notificationPresence.value.revision > current.revision)
     }
 }
-
