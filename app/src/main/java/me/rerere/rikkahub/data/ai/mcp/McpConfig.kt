@@ -54,7 +54,7 @@ data class McpOAuthState(
     private fun String?.masked(): String = when {
         this == null -> "null"
         isBlank() -> "***"
-        else -> "***(${length})"
+        else -> "***($length)"
     }
 }
 
@@ -64,7 +64,9 @@ data class McpTool(
     val name: String = "",
     val description: String? = null,
     val inputSchema: InputSchema? = null,
-    val needsApproval: Boolean = false
+    val needsApproval: Boolean = false,
+    /** Trusted MCP ToolAnnotations.readOnlyHint, never inferred from a name or description. */
+    val readOnly: Boolean = false
 )
 
 @Serializable

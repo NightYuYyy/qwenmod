@@ -22,22 +22,34 @@ class McpWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ACTION_PINNED) {
+        val action = intent.action
+        if (action == ACTION_PINNED) {
+            val app = context.applicationContext
             val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-            if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                McpWidgetStore(context).takePendingConfig()?.let { McpWidgetStore(context).bindWidget(id, it) }
-                McpWidgetRefreshScheduler.ensureScheduled(context)
-            }
+            val nonce = intent.getStringExtra(EXTRA_NONCE)
+            if (!isAuthorizedIntent(app, intent, id, nonce) || !isLiveWidget(app, id)) return
+            val pending = nonce?.let { McpWidgetStore(app).takePendingBinding(it) } ?: return
+            val validation = McpWidgetBindingManager(McpWidgetStore(app)).confirmAndBind(
+                appWidgetId = id,
+                config = pending.config,
+                tool = pending.tool,
+                userConfirmed = true,
+                nonce = nonce,
+            )
+            if (!validation.valid) return
+            McpWidgetRefreshScheduler.ensureScheduled(app)
             return
         }
-        if (intent.action != ACTION_REFRESH) {
+        if (action != ACTION_REFRESH) {
             super.onReceive(context, intent)
             return
         }
-        val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
-        if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
-        val pending = goAsync()
         val app = context.applicationContext
+        val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        val nonce = intent.getStringExtra(EXTRA_NONCE)
+        if (!isAuthorizedIntent(app, intent, id, nonce) || !isLiveWidget(app, id) ||
+            nonce != McpWidgetStore(app).getBindingNonce(id)) return
+        val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 getKoin().get<McpWidgetRefreshCoordinator>().refreshWidget(id)
@@ -47,6 +59,15 @@ class McpWidgetProvider : AppWidgetProvider() {
             }
         }
     }
+
+    private fun isAuthorizedIntent(context: Context, intent: Intent, id: Int, nonce: String?): Boolean {
+        val component = intent.component ?: return false
+        return component == component(context) && id != AppWidgetManager.INVALID_APPWIDGET_ID &&
+            !nonce.isNullOrBlank()
+    }
+
+    private fun isLiveWidget(context: Context, id: Int): Boolean =
+        AppWidgetManager.getInstance(context).getAppWidgetIds(component(context)).contains(id)
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         val store = McpWidgetStore(context)
@@ -61,11 +82,14 @@ class McpWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_REFRESH = "me.rerere.rikkahub.widget.REFRESH"
         const val ACTION_PINNED = "me.rerere.rikkahub.widget.PINNED"
+        const val EXTRA_NONCE = "me.rerere.rikkahub.widget.NONCE"
 
         fun updateWidget(context: Context, manager: AppWidgetManager, id: Int, snapshot: McpWidgetSnapshot?) {
             val views = RemoteViews(context.packageName, R.layout.widget_mcp_fixed)
+            val nonce = McpWidgetStore(context).getBindingNonce(id)
             val refreshIntent = Intent(context, McpWidgetProvider::class.java).setAction(ACTION_REFRESH)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .putExtra(EXTRA_NONCE, nonce)
             views.setOnClickPendingIntent(
                 R.id.widget_refresh,
                 PendingIntent.getBroadcast(
@@ -101,7 +125,30 @@ class McpWidgetProvider : AppWidgetProvider() {
                 listOf(render?.body.orEmpty(), status).filter { it.isNotBlank() }.joinToString("\n")
             )
             views.setTextViewText(R.id.widget_footer, render?.footer.orEmpty())
+            render?.let { applyPresentation(context, views, it) }
             manager.updateAppWidget(id, views)
+        }
+
+        private fun applyPresentation(context: Context, views: RemoteViews, render: McpWidgetRenderSnapshot) {
+            val dark = when (render.theme) {
+                "night" -> true
+                "light" -> false
+                else -> (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+            }
+            val primary = if (dark) 0xfff5f5f5.toInt() else 0xff202124.toInt()
+            val secondary = if (dark) 0xffbdbdbd.toInt() else 0xff4f4f4f.toInt()
+            views.setTextColor(R.id.widget_title, primary)
+            views.setTextColor(R.id.widget_hero, primary)
+            views.setTextColor(R.id.widget_metrics, secondary)
+            views.setTextColor(R.id.widget_body, secondary)
+            views.setTextColor(R.id.widget_footer, secondary)
+            val heroSize = when (render.size) { "2x2" -> 20f; "4x4" -> 30f; else -> 26f }
+            views.setTextViewTextSize(R.id.widget_hero, android.util.TypedValue.COMPLEX_UNIT_SP, heroSize)
+            if (render.template == "status") {
+                views.setTextViewText(R.id.widget_hero, "")
+                views.setTextViewText(R.id.widget_metrics, "")
+            }
         }
 
         fun component(context: Context) = ComponentName(context, McpWidgetProvider::class.java)

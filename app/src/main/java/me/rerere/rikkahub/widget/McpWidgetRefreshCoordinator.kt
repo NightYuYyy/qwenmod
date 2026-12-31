@@ -3,14 +3,19 @@ package me.rerere.rikkahub.widget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 data class McpWidgetRefreshOutcome(val widgetId: Int, val snapshot: McpWidgetSnapshot)
+
+private const val MCP_WIDGET_CALL_TIMEOUT_MS = 30_000L
 
 /** Performs read-only MCP calls and deduplicates equivalent bindings in one process. */
 class McpWidgetRefreshCoordinator(
@@ -43,7 +48,8 @@ class McpWidgetRefreshCoordinator(
         val source = config.source
         val serverId = runCatching { Uuid.parse(source.serverId) }.getOrNull()
             ?: return errorSnapshot(McpWidgetErrorCode.INVALID_BINDING, "Invalid MCP serverId")
-        val server = settingsStore.settingsFlow.value.mcpServers.firstOrNull { it.id == serverId }
+        val settings = settingsStore.awaitLoaded()
+        val server = settings.mcpServers.firstOrNull { it.id == serverId }
             ?: return errorSnapshot(McpWidgetErrorCode.UNKNOWN_SERVER, "MCP server was removed")
         if (!server.commonOptions.enable) return errorSnapshot(McpWidgetErrorCode.SERVER_DISABLED, "MCP server is disabled")
         val tool = mcpManager.getTools(serverId).firstOrNull { it.name == source.toolName }
@@ -56,6 +62,7 @@ class McpWidgetRefreshCoordinator(
             needsApproval = tool.needsApproval,
             name = tool.name,
             description = tool.description,
+            readOnly = tool.readOnly,
         )
         val validation = McpWidgetValidator.validate(config, info)
         if (!validation.valid) {
@@ -69,7 +76,9 @@ class McpWidgetRefreshCoordinator(
         }
         if (!mcpManager.isServerConnected(serverId)) return errorSnapshot(McpWidgetErrorCode.SERVER_DISCONNECTED, "MCP server is not connected")
 
-        val key = source.serverId + "|" + source.toolName + "|" + source.arguments.toString()
+        // Presentation and binding fields are part of the key. Two widgets may query
+        // the same tool with different templates, paths, themes, or sizes.
+        val key = JsonInstant.encodeToString(config)
         val deferred: CompletableDeferred<McpWidgetSnapshot>
         val owner: Boolean
         synchronized(lock) {
@@ -85,14 +94,18 @@ class McpWidgetRefreshCoordinator(
         }
         if (!owner) return deferred.await()
         try {
-            val snapshot = withContext(Dispatchers.IO) {
-                runCatching { mcpManager.callTool(serverId, source.toolName, source.arguments) }
-            }.fold(
-                onSuccess = { parts -> snapshotFromParts(config, parts, now) },
-                onFailure = { error -> errorSnapshot(McpWidgetErrorCode.MCP_ERROR, error.message ?: "MCP call failed") },
-            )
+            val call = withTimeoutOrNull(MCP_WIDGET_CALL_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) { mcpManager.callTool(serverId, source.toolName, source.arguments) }
+            }
+            val snapshot = if (call == null) {
+                errorSnapshot(McpWidgetErrorCode.TIMEOUT, "MCP call timed out")
+            } else {
+                snapshotFromParts(config, call, now)
+            }
             deferred.complete(snapshot)
             return snapshot
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             val snapshot = errorSnapshot(McpWidgetErrorCode.MCP_ERROR, error.message ?: "MCP call failed")
             deferred.complete(snapshot)
@@ -122,4 +135,3 @@ class McpWidgetRefreshCoordinator(
         errorMessage = message.take(MCP_WIDGET_MAX_VALUE_LENGTH),
     )
 }
-

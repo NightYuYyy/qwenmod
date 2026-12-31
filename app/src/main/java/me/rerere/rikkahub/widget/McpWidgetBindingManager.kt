@@ -15,30 +15,44 @@ class McpWidgetBindingManager(
         config: McpWidgetConfig,
         tool: McpWidgetToolInfo,
         userConfirmed: Boolean,
+        nonce: String? = null,
     ): McpWidgetValidation {
         if (!userConfirmed) return McpWidgetValidation.failure("user confirmation is required")
         val validation = McpWidgetValidator.validate(config, tool)
         if (!validation.valid) return validation
         if (appWidgetId < 0) return McpWidgetValidation.failure("invalid appWidgetId")
-        store.bindWidget(appWidgetId, config)
+        store.bindWidget(appWidgetId, config, nonce ?: McpWidgetStore.newNonce())
         return McpWidgetValidation.ok
     }
 
-    /** Requests a launcher confirmation. No binding is persisted until the launcher returns an id. */
-    fun requestPin(context: Context, config: McpWidgetConfig, userConfirmed: Boolean): Boolean {
-        if (!userConfirmed || !McpWidgetValidator.validate(config).valid) return false
+    /** Requests launcher confirmation. The pending binding carries trusted metadata and a nonce. */
+    fun requestPin(
+        context: Context,
+        config: McpWidgetConfig,
+        tool: McpWidgetToolInfo,
+        userConfirmed: Boolean,
+    ): Boolean {
+        if (!userConfirmed) return false
+        val validation = McpWidgetValidator.validate(config, tool)
+        if (!validation.valid) return false
         val app = context.applicationContext
         val manager = AppWidgetManager.getInstance(app)
         val provider = McpWidgetProvider.component(app)
         if (!manager.isRequestPinAppWidgetSupported) return false
-        store.savePendingConfig(config)
-        val callbackIntent = Intent(app, McpWidgetProvider::class.java).setAction(McpWidgetProvider.ACTION_PINNED)
+        val nonce = McpWidgetStore.newNonce()
+        store.savePendingBinding(McpWidgetPendingBinding(config, tool, nonce))
+        val callbackIntent = Intent(app, McpWidgetProvider::class.java)
+            .setAction(McpWidgetProvider.ACTION_PINNED)
+            .putExtra(McpWidgetProvider.EXTRA_NONCE, nonce)
         val callback = PendingIntent.getBroadcast(
             app,
-            config.hashCode(),
+            nonce.hashCode(),
             callbackIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return manager.requestPinAppWidget(provider, Bundle.EMPTY, callback)
     }
+
+    /** Deliberately rejects untrusted callers that do not provide server tool metadata. */
+    fun requestPin(context: Context, config: McpWidgetConfig, userConfirmed: Boolean): Boolean = false
 }

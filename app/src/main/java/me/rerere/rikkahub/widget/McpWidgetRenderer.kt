@@ -49,6 +49,11 @@ fun resolveMcpWidgetJsonPath(root: JsonElement, path: String): JsonElement? {
 }
 
 fun renderMcpWidget(config: McpWidgetConfig, result: McpWidgetResult, now: Long = System.currentTimeMillis()): Result<McpWidgetRenderState> {
+    if (config.template !in setOf("metric", "status", "digest") ||
+        config.theme !in setOf("night", "light", "system") ||
+        config.size !in setOf("2x2", "4x2", "4x4")) {
+        return Result.failure(IllegalArgumentException("Unsupported widget presentation"))
+    }
     val root = when (result) {
         is McpWidgetResult.Json -> result.value
         is McpWidgetResult.PlainText -> null
@@ -66,17 +71,25 @@ fun renderMcpWidget(config: McpWidgetConfig, result: McpWidgetResult, now: Long 
             config.body?.let { bind(it, "body") }.orEmpty().ifBlank { plain }
         }
         val hero = config.hero
+        val renderedHero = if (config.template == "metric") hero else null
+        val renderedMetrics = when (config.template) {
+            "status" -> emptyList()
+            else -> config.metrics.mapIndexed { index, metric ->
+                RenderedWidgetMetric(metric.label, bind(metric.value, "metrics[$index].value"), metric.unit.orEmpty())
+            }
+        }
         McpWidgetRenderState(
             title = config.header.title,
-            heroLabel = hero?.label.orEmpty(),
-            heroValue = hero?.let { bind(it.value, "hero.value") }.orEmpty(),
-            heroUnit = hero?.unit.orEmpty(),
-            metrics = config.metrics.mapIndexed { index, metric ->
-                RenderedWidgetMetric(metric.label, bind(metric.value, "metrics[$index].value"), metric.unit.orEmpty())
-            },
+            heroLabel = renderedHero?.label.orEmpty(),
+            heroValue = renderedHero?.let { bind(it.value, "hero.value") }.orEmpty(),
+            heroUnit = renderedHero?.unit.orEmpty(),
+            metrics = renderedMetrics,
             body = body,
             footer = config.footer?.source?.let { bind(it, "footer.source") }.orEmpty(),
             updatedAt = now,
+            template = config.template,
+            theme = config.theme,
+            size = config.size,
         )
     }
 }
@@ -105,4 +118,3 @@ private fun jsonElementDisplayValue(value: JsonElement): String = when (value) {
 }
 
 class MissingWidgetPath(path: String) : IllegalArgumentException("JSON path is missing: $path")
-

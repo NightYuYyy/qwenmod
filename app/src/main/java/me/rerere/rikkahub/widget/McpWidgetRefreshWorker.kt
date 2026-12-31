@@ -31,7 +31,11 @@ object McpWidgetRefreshScheduler {
     fun ensureScheduled(context: Context) {
         val app = context.applicationContext
         if (McpWidgetStore(app).widgetIds().isEmpty()) return
-        val request = PeriodicWorkRequestBuilder<McpWidgetRefreshWorker>(MINUTES, TimeUnit.MINUTES).build()
+        val interval = McpWidgetStore(app).bindings().values
+            .minOfOrNull { it.refreshMinutes.toLong() }
+            ?.coerceIn(MCP_WIDGET_MIN_REFRESH_MINUTES.toLong(), MCP_WIDGET_MAX_REFRESH_MINUTES.toLong())
+            ?: MINUTES
+        val request = PeriodicWorkRequestBuilder<McpWidgetRefreshWorker>(interval, TimeUnit.MINUTES).build()
         WorkManager.getInstance(app).enqueueUniquePeriodicWork(UNIQUE_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 

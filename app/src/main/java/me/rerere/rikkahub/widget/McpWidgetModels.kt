@@ -89,6 +89,9 @@ data class McpWidgetRenderState(
     val body: String = "",
     val footer: String = "",
     val updatedAt: Long? = null,
+    val template: String = "metric",
+    val theme: String = "night",
+    val size: String = "4x2",
 )
 
 data class RenderedWidgetMetric(val label: String, val value: String, val unit: String)
@@ -115,11 +118,16 @@ data class McpWidgetRenderSnapshot(
     val body: String = "",
     val footer: String = "",
     val updatedAt: Long? = null,
+    val template: String = "metric",
+    val theme: String = "night",
+    val size: String = "4x2",
 )
 
 @Serializable
 data class RenderedWidgetMetricSnapshot(val label: String, val value: String, val unit: String)
 
+/** Metadata obtained from the connected MCP server. readOnly must come from the server's readOnlyHint. */
+@Serializable
 data class McpWidgetToolInfo(
     val serverId: String,
     val enabled: Boolean,
@@ -128,6 +136,14 @@ data class McpWidgetToolInfo(
     val needsApproval: Boolean = false,
     val name: String = "",
     val description: String? = null,
+    val readOnly: Boolean = false,
+)
+
+@Serializable
+data class McpWidgetPendingBinding(
+    val config: McpWidgetConfig,
+    val tool: McpWidgetToolInfo,
+    val nonce: String,
 )
 
 fun McpWidgetRenderState.toSnapshot() = McpWidgetRenderSnapshot(
@@ -139,6 +155,9 @@ fun McpWidgetRenderState.toSnapshot() = McpWidgetRenderSnapshot(
     body = body,
     footer = footer,
     updatedAt = updatedAt,
+    template = template,
+    theme = theme,
+    size = size,
 )
 
 fun McpWidgetRenderSnapshot.toRenderState() = McpWidgetRenderState(
@@ -150,4 +169,7 @@ fun McpWidgetRenderSnapshot.toRenderState() = McpWidgetRenderState(
     body = body,
     footer = footer,
     updatedAt = updatedAt,
+    template = template,
+    theme = theme,
+    size = size,
 )

@@ -48,12 +48,18 @@ object McpWidgetValidator {
         if (!toolName.matches(source.toolName)) errors += "invalid MCP toolName"
         if (source.arguments.toString().length > 16_384) errors += "arguments are too large"
         validateJson(source.arguments, "source.arguments", errors)
-        tool?.let {
-            if (!it.enabled || !it.serverEnabled) errors += "MCP server is disabled"
-            if (!it.toolEnabled) errors += "MCP tool is disabled"
-            if (it.needsApproval) errors += "MCP tool requires approval"
-            if (unsafeToolName.containsMatchIn(it.name.ifBlank { source.toolName }) ||
-                unsafeToolName.containsMatchIn(it.description.orEmpty())) {
+        if (tool == null) {
+            errors += "trusted MCP tool metadata is required"
+        } else {
+            if (tool.serverId != source.serverId) errors += "MCP tool belongs to a different server"
+            if (!tool.enabled || !tool.serverEnabled) errors += "MCP server is disabled"
+            if (!tool.toolEnabled) errors += "MCP tool is disabled"
+            if (tool.needsApproval) errors += "MCP tool requires approval"
+            // readOnly comes from MCP ToolAnnotations.readOnlyHint. Names and descriptions
+            // provide defense in depth and can never grant access by themselves.
+            if (!tool.readOnly ||
+                unsafeToolName.containsMatchIn(tool.name.ifBlank { source.toolName }) ||
+                unsafeToolName.containsMatchIn(tool.description.orEmpty())) {
                 errors += "MCP tool is not read-only"
             }
         }
