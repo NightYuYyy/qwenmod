@@ -2,7 +2,7 @@ import * as React from "react";
 import { Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import Markdown from "~/components/markdown/markdown";
+import Markdown from "~/components/markdown/lazy-markdown";
 import type { ReasoningPart as UIReasoningPart } from "~/types";
 import Think from "~/assets/think.svg?react";
 import { extractThinkingTitle, serverNow } from "~/lib/utils";

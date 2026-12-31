@@ -10,6 +10,11 @@ interface WebAuthTokenResponse {
   expiresAt: number;
 }
 
+interface WebAuthStatusResponse {
+  required: boolean;
+  authenticated: boolean;
+}
+
 interface WebAuthRequiredEventDetail {
   message: string;
   code: number;
@@ -190,6 +195,23 @@ const api = {
     }
   },
 };
+
+export async function getWebAuthStatus(): Promise<WebAuthStatusResponse> {
+  try {
+    return await kyInstance.get("auth/status", { timeout: 5000 }).json<WebAuthStatusResponse>();
+  } catch (error) {
+    return handleError(error);
+  }
+}
+
+export async function fetchWebAuthBlob(url: string): Promise<Blob> {
+  try {
+    const response = await kyInstance.get(url, { timeout: 15000 });
+    return await response.blob();
+  } catch (error) {
+    return handleError(error);
+  }
+}
 
 export async function requestWebAuthToken(password: string): Promise<WebAuthTokenResponse> {
   const response = await api.post<WebAuthTokenResponse>("auth/token", { password });

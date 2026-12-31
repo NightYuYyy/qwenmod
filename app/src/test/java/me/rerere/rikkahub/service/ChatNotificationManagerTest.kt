@@ -5,12 +5,13 @@ import kotlinx.coroutines.test.runTest
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.event.AppEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ChatNotificationManagerTest {
     @Test
-    fun bindingCancelsAlreadyPostedNotificationsWithoutAnotherGenerationEvent() = runTest {
+    fun bindingKeepsLiveUpdateButClearsCompletedNotification() = runTest {
         val coordinator = AssistantOverlayCoordinator()
         val token = Any()
         val hosted = Uuid.fromLongs(0, 1)
@@ -26,24 +27,17 @@ class ChatNotificationManagerTest {
         notifications.postCompleted(hosted) { false }
         coordinator.onVoiceSessionConversationBound(token, hosted)
         testScheduler.runCurrent()
-        val liveId = ChatGenerationForegroundService.NOTIFICATION_ID
-        assertEquals(listOf(liveId), cancelled)
+        // 悬浮球/小窗绑定会话时，正在生成中的 Live Update 通知继续保留给流体云/胶囊展示。
+        assertEquals(emptyList<Int>(), cancelled)
 
         coordinator.onVoiceSessionHidden(token)
         testScheduler.runCurrent()
-        // The previous bind cleared the throttle even though no generation-ended event arrived.
-        notifications.postLiveUpdate(hosted, now = 1) { true }
-        coordinator.onVoiceSessionShown(token, other)
-        testScheduler.runCurrent()
-        assertEquals(listOf(liveId, 1), cancelled)
-
+        notifications.postLiveUpdate(hosted, now = 1001) { true }
         notifications.postCompleted(hosted) { true }
-        coordinator.onVoiceSessionConversationBound(token, hosted)
+        coordinator.onVoiceSessionShown(token, hosted)
         testScheduler.runCurrent()
-        assertEquals(listOf(liveId, 1, liveId, 1), cancelled)
-        coordinator.onVoiceSessionMinimizedChanged(token, true)
-        testScheduler.runCurrent()
-        assertEquals(listOf(liveId, 1, liveId, 1), cancelled)
+        // 只有绑定会话对应的“生成完成”通知会被清掉，Live Update 仍不在取消列表里。
+        assertEquals(listOf(1), cancelled)
     }
 
     @Test
@@ -68,5 +62,35 @@ class ChatNotificationManagerTest {
         }
         coordinator.onVoiceSessionHidden(token)
         checkEvents(hosted, false)
+    }
+
+    @Test
+    fun finalLiveUpdateStateIsNotThrottledAndCanBeForgottenWithoutCancelling() {
+        val a = Uuid.fromLongs(0, 10)
+        val cancelled = mutableListOf<Int>()
+        val notifications = ChatNotificationOwners { cancelled += it }
+        notifications.postLiveUpdate(a, now = 10) { true }
+
+        assertTrue(notifications.postLiveUpdateFinal(a) { true })
+        notifications.forgetLiveUpdate(a)
+        notifications.cancelLiveUpdateNotification(a)
+        assertEquals(emptyList<Int>(), cancelled)
+
+        assertTrue(notifications.postLiveUpdateFinal(a) { true })
+        notifications.cancelLiveUpdateNotification(a)
+        assertEquals(listOf(ChatGenerationForegroundService.NOTIFICATION_ID), cancelled)
+    }
+
+    @Test
+    fun liveUpdateStatusClearsOnlyMatchingConversation() {
+        val a = Uuid.fromLongs(0, 20)
+        val b = Uuid.fromLongs(0, 21)
+        val status = LiveUpdateStatus()
+        status.markActive(a)
+        assertEquals(a, status.conversationId.value)
+        status.clear(b)
+        assertEquals(a, status.conversationId.value)
+        status.clear(a)
+        assertEquals(null, status.conversationId.value)
     }
 }

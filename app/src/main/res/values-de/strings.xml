@@ -712,7 +712,7 @@
   <string name="setting_display_page_font_size_preview">Um vier Uhr morgens sah ich, dass die Begonienblüten noch wach waren. Oft geht es mir so – allein in der stillen Nacht liege ich wach und denke: Wenn jetzt jemand an mich denkt, wäre das wunderbar.</string>
   <string name="setting_display_page_font_size_title">Chat-Schriftgröße</string>
   <string name="setting_display_page_live_update_notification">Live-Update-Benachrichtigung</string>
-  <string name="setting_display_page_live_update_notification_desc">Echtzeit-Aktualisierungen der Benachrichtigung während der Nachrichtengenerierung anzeigen (Android 15+)</string>
+  <string name="setting_display_page_live_update_notification_desc">Echtzeit-Aktualisierungen der Benachrichtigung während der Nachrichtengenerierung anzeigen (Android 16+), ähnlich wie Apples „Dynamic Island“</string>
   <string name="setting_display_page_message_jumper_position_desc">Nachrichten-Sprungleiste auf die linke Seite verschieben</string>
   <string name="setting_display_page_message_jumper_position_title">Position der Nachrichten-Sprungleiste</string>
   <string name="setting_display_page_notification_message_generated">Benachrichtigung nach generierter Nachricht aktivieren</string>

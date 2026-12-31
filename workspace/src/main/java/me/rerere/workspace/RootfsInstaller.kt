@@ -199,20 +199,40 @@ class RootfsInstaller(
         val source = root.safeResolve(linkName)
         if (!source.exists()) return
         target.delete()
-        runCatching {
+        try {
             Files.createLink(target.toPath(), source.toPath())
-        }.recoverCatching { error ->
+            return
+        } catch (error: Throwable) {
             if (error !is IOException &&
                 error !is UnsupportedOperationException &&
                 error !is SecurityException
             ) {
                 throw error
             }
-            source.copyTo(target, overwrite = true)
-            target.setReadable(source.canRead(), false)
-            target.setWritable(source.canWrite(), true)
-            target.setExecutable(source.canExecute(), false)
-        }.getOrThrow()
+        }
+        // Android untrusted_app 对 app_data_file 没有 file:link 权限，createLink 会抛 IOException；
+        // PRoot 的 link2symlink 也是这样把硬链接降级为符号链接，避免把同一份大文件复制 N 份。
+        if (createRelativeSymlink(target, source)) return
+        source.copyTo(target, overwrite = true)
+        target.setReadable(source.canRead(), false)
+        target.setWritable(source.canWrite(), true)
+        target.setExecutable(source.canExecute(), false)
+    }
+
+    private fun createRelativeSymlink(target: File, source: File): Boolean {
+        val parent = target.parentFile ?: return false
+        return try {
+            Files.createSymbolicLink(target.toPath(), parent.toPath().relativize(source.toPath()))
+            true
+        } catch (error: Throwable) {
+            if (error !is IOException &&
+                error !is UnsupportedOperationException &&
+                error !is SecurityException
+            ) {
+                throw error
+            }
+            false
+        }
     }
 
     private fun InputStream.readTarHeader(): TarHeader? {

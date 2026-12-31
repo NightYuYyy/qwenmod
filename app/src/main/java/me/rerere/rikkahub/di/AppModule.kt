@@ -45,6 +45,7 @@ import me.rerere.rikkahub.utils.SoundEffectPlayer
 import me.rerere.rikkahub.utils.UpdateChecker
 import me.rerere.rikkahub.web.WebServerManager
 import me.rerere.tts.provider.TTSManager
+import org.koin.android.ext.koin.androidContext
 import org.koin.dsl.module
 
 internal fun StateFlow<Settings>.preferredAssistantImageModel(): String = value.displaySetting.defaultAssistantImageModelId
@@ -57,7 +58,7 @@ val appModule = module {
     }
 
     single {
-        PhoneUseManager()
+        PhoneUseManager(androidContext())
     }
 
     single {
@@ -154,17 +155,21 @@ val appModule = module {
             eventBus = get(),
             settingsStore = get(),
             overlayCoordinator = get(),
+            liveUpdateStatus = get(),
         )
     }
 
     single { AssistantOverlayCoordinator() }
+    single { me.rerere.rikkahub.service.LiveUpdateStatus() }
 
     // ChatService 只在后台才用到，延迟创建
     single {
         ChatFloatingTracker(
+            context = get(),
             appScope = get(),
             lazyChatService = lazy { get() },
             settingsStore = get(),
+            liveUpdateStatus = get(),
         )
     }
 

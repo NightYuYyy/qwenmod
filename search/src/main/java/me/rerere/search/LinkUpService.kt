@@ -84,7 +84,7 @@ object LinkUpService : SearchService<SearchServiceOptions.LinkUpOptions> {
                 .addHeader("Content-Type", "application/json")
                 .build()
 
-            RedactedLog.i(TAG, "search: $query")
+            RedactedLog.i(TAG, "search submitted: ${query.length} chars")
 
             httpClient.newCall(request).awaitUse { response ->
                 if (response.isSuccessful) {
@@ -105,7 +105,7 @@ object LinkUpService : SearchService<SearchServiceOptions.LinkUpOptions> {
                         )
                     )
                 } else {
-                    error("response failed #${response.code}: ${response.body?.string()}")
+                    error("response failed #${response.code}")
                 }
             }
         }
@@ -150,7 +150,7 @@ object LinkUpService : SearchService<SearchServiceOptions.LinkUpOptions> {
                         )
                     )
                 } else {
-                    error("response failed #${response.code}: ${response.body?.string()}")
+                    error("response failed #${response.code}")
                 }
             }
         }

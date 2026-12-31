@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { X } from "lucide-react";
 
-import Markdown from "~/components/markdown/markdown";
+import Markdown from "~/components/markdown/lazy-markdown";
 import { Button } from "~/components/ui/button";
 import { cn } from "~/lib/utils";
 

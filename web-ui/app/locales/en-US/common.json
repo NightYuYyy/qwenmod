@@ -132,6 +132,12 @@
     "password_required": "Please enter your access password.",
     "unlock": "Unlock",
     "unlocking": "Unlocking...",
-    "unlock_failed": "Failed to unlock Web API access."
+    "unlock_failed": "Failed to unlock Web API access.",
+    "invalid_password": "Incorrect access password. Please try again.",
+    "too_many_attempts": "Too many attempts. Please try again later.",
+    "password_not_configured": "No access password is configured. Set one in the app and try again."
+  },
+  "dialog": {
+    "close": "Close"
   }
 }

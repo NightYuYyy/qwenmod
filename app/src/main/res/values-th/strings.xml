@@ -703,7 +703,7 @@
   <string name="setting_display_page_font_size_preview">ตอนตีสี่ ฉันเห็นดอกบีโกเนียยังตื่นอยู่ ฉันก็มักเป็นแบบนี้ — นอนตื่นอยู่คนเดียวในยามค่ำคืนอันเงียบสงบ แล้วคิดว่า ถ้ามีใครสักคนกำลังคิดถึงฉันในตอนนี้ คงจะวิเศษมาก</string>
   <string name="setting_display_page_font_size_title">ขนาดตัวอักษรแชท</string>
   <string name="setting_display_page_live_update_notification">การแจ้งเตือนแบบอัปเดตสด</string>
-  <string name="setting_display_page_live_update_notification_desc">แสดงการอัปเดตการแจ้งเตือนแบบเรียลไทม์ระหว่างการสร้างข้อความ (Android 15 ขึ้นไป)</string>
+  <string name="setting_display_page_live_update_notification_desc">แสดงการอัปเดตการแจ้งเตือนแบบเรียลไทม์ระหว่างการสร้างข้อความ (Android 16 ขึ้นไป) คล้ายกับ Dynamic Island ของ Apple</string>
   <string name="setting_display_page_message_jumper_position_desc">ย้ายปุ่มกระโดดไปยังข้อความไปทางด้านซ้าย</string>
   <string name="setting_display_page_message_jumper_position_title">ตำแหน่งปุ่มกระโดดไปยังข้อความ</string>
   <string name="setting_display_page_notification_message_generated">เปิดการแจ้งเตือนหลังจากสร้างข้อความแล้ว</string>

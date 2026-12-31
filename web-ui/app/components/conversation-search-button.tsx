@@ -10,6 +10,7 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 import {
   openConversationSearch,
   setConversationSearchOpen,
+  takeConversationSearchReturnFocus,
   useConversationSearchOpen,
 } from "~/hooks/use-conversation-search";
 import api from "~/services/api";
@@ -19,25 +20,41 @@ export interface ConversationSearchDialogProps {
   onSelect: (id: string) => void;
 }
 
+function stripMarkdownDecorations(snippet: string): string {
+  return snippet
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/__([^_\n]+)__/g, "$1")
+    .replace(/~~([^~\n]+)~~/g, "$1")
+    .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, "$1")
+    .replace(/\*\*/g, "")
+    .replace(/~~/g, "")
+    .replace(/`/g, "");
+}
+
 function SnippetText({ snippet }: { snippet: string }) {
+  const cleaned = React.useMemo(() => stripMarkdownDecorations(snippet), [snippet]);
   const parts: React.ReactNode[] = [];
   let index = 0;
   let keyIdx = 0;
-  while (index < snippet.length) {
-    const start = snippet.indexOf("[", index);
+  while (index < cleaned.length) {
+    const start = cleaned.indexOf("[", index);
     if (start === -1) {
-      parts.push(snippet.substring(index));
+      parts.push(cleaned.substring(index));
       break;
     }
     if (start > index) {
-      parts.push(snippet.substring(index, start));
+      parts.push(cleaned.substring(index, start));
     }
-    const end = snippet.indexOf("]", start + 1);
+    const end = cleaned.indexOf("]", start + 1);
     if (end === -1) {
-      parts.push(snippet.substring(start));
+      parts.push(cleaned.substring(start));
       break;
     }
-    const matched = snippet.substring(start + 1, end);
+    const matched = cleaned.substring(start + 1, end);
     parts.push(
       <mark key={keyIdx++} className="bg-transparent font-semibold text-foreground not-italic">
         {matched}
@@ -139,7 +156,16 @@ export function ConversationSearchDialog({ onSelect }: ConversationSearchDialogP
 
   return (
     <Dialog open={open} onOpenChange={setConversationSearchOpen}>
-      <DialogContent className="max-h-[80svh] max-w-xl overflow-hidden p-0">
+      <DialogContent
+        className="max-h-[80svh] max-w-xl overflow-hidden p-0"
+        onCloseAutoFocus={(event) => {
+          const target = takeConversationSearchReturnFocus();
+          if (target && document.contains(target)) {
+            event.preventDefault();
+            target.focus();
+          }
+        }}
+      >
         <DialogTitle className="sr-only">
           {t("conversation_search.search_conversations")}
         </DialogTitle>
@@ -153,6 +179,7 @@ export function ConversationSearchDialog({ onSelect }: ConversationSearchDialogP
               setQuery(event.target.value);
             }}
             placeholder={t("conversation_search.input_placeholder")}
+            aria-label={t("conversation_search.input_placeholder")}
             autoFocus
           />
         </div>

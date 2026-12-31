@@ -20,10 +20,8 @@ data class OAuthCredential(
     val plan: String? = null,
 ) {
     override fun toString(): String =
-        "OAuthCredential(accessToken=${accessToken.masked()}, refreshToken=${refreshToken?.masked()}, " +
+        "OAuthCredential(accessToken=***, refreshToken=***, " +
             "expiresAt=$expiresAt, accountId=$accountId, email=$email, plan=$plan)"
-
-    private fun String.masked(): String = if (length <= 8) "***" else "${take(4)}***${takeLast(4)}"
 }
 
 @Serializable

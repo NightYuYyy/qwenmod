@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Route } from "./+types/root";
 import { useSettingsSubscription } from "~/stores";
 import "./app.css";
-import "./i18n";
+import i18n from "./i18n";
 import { Toaster } from "./components/ui/sonner";
 import { ThemeProvider } from "./components/theme-provider";
 import { WebAuthGate } from "./components/web-auth-gate";
@@ -24,7 +24,7 @@ export const links: Route.LinksFunction = () => [
 
 export function Layout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang={i18n.language || "zh-CN"}>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -40,13 +40,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
   );
 }
 
-function AppContent() {
+function AuthenticatedApp() {
   useSettingsSubscription();
   return (
-    <ThemeProvider defaultTheme="system">
+    <>
       <Outlet />
-      <WebAuthGate />
-      <Toaster position="top-center"/>
+      <Toaster position="top-center" />
+    </>
+  );
+}
+
+function AppContent() {
+  return (
+    <ThemeProvider defaultTheme="system">
+      <WebAuthGate>
+        <AuthenticatedApp />
+      </WebAuthGate>
     </ThemeProvider>
   );
 }

@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 
-import Markdown from "~/components/markdown/markdown";
+import Markdown from "~/components/markdown/lazy-markdown";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import {

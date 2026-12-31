@@ -25,6 +25,10 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        // MOD 3.8.25: 开机/覆盖安装后，有 Shizuku 授权时补回被系统丢掉的无障碍条目
+        runCatching {
+            AccessibilityAutoRestore.maybeRestore(context, "boot_or_update")
+        }.onFailure { Log.w(TAG, "restore accessibility entry failed", it) }
         // MOD r14: 开机/覆盖安装后恢复通知栏读屏快捷入口
         runCatching {
             if (me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem(context)) {

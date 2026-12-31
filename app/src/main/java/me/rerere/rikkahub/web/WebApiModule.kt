@@ -23,6 +23,7 @@ import io.ktor.server.request.path
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
@@ -38,6 +39,7 @@ import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ErrorResponse
 import me.rerere.rikkahub.web.dto.WebAuthLogoutResponse
+import me.rerere.rikkahub.web.dto.WebAuthStatusResponse
 import me.rerere.rikkahub.web.dto.WebAuthTokenRequest
 import me.rerere.rikkahub.web.dto.WebAuthTokenResponse
 import me.rerere.rikkahub.web.routes.aiIconRoutes
@@ -202,6 +204,24 @@ fun Application.configureWebApi(
 
     routing {
         route("/api") {
+            // 前端启动时用来判断是否需要显示登录门，避免未解锁时先挂载业务页面并发出受保护请求。
+            // 只返回是否需要认证以及当前携带的令牌是否有效，不暴露设置内容。
+            get("/auth/status") {
+                val settings = settingsStore.settingsFlow.value
+                val required = settings.webServerJwtEnabled
+                val password = settings.webServerAccessPassword
+                val token = extractBearerToken(call.request.headers[HttpHeaders.Authorization])
+                val authenticated = !required || (
+                    token != null &&
+                        password.isNotBlank() &&
+                        verifyWebJwt(token, password, authKeyStore)
+                    )
+                call.respond(
+                    HttpStatusCode.OK,
+                    WebAuthStatusResponse(required = required, authenticated = authenticated)
+                )
+            }
+
             post("/auth/token") {
                 // MOD r25 (F-RWEB-5)：连续失败达到阈值后锁定一段时间，避免在线爆破
                 // MOD: 按来源 IP 计数，单个主机输错不会把其他设备一起锁在外面；

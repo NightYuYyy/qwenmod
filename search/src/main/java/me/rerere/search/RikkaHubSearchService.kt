@@ -62,7 +62,7 @@ object RikkaHubSearchService : SearchService<SearchServiceOptions.RikkaHubOption
                 .addHeader("Content-Type", "application/json")
                 .build()
 
-            RedactedLog.i(TAG, "search: $query")
+            RedactedLog.i(TAG, "search submitted: ${query.length} chars")
 
             httpClient.newCall(request).awaitUse { response ->
                 if (response.isSuccessful) {
@@ -83,7 +83,7 @@ object RikkaHubSearchService : SearchService<SearchServiceOptions.RikkaHubOption
                         )
                     )
                 } else {
-                    error("response failed #${response.code}: ${response.body?.string()}")
+                    error("response failed #${response.code}")
                 }
             }
         }

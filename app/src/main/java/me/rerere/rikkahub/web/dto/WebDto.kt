@@ -302,6 +302,12 @@ data class WebAuthLogoutResponse(
     val success: Boolean = true,
 )
 
+@Serializable
+data class WebAuthStatusResponse(
+    val required: Boolean,
+    val authenticated: Boolean,
+)
+
 // ========== Error Response ==========
 
 @Serializable

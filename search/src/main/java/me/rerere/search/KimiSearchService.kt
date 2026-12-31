@@ -210,7 +210,7 @@ object KimiSearchService : SearchService<SearchServiceOptions.KimiOptions> {
     private fun Response.errorMessage(bodyRaw: String): String {
         val message = runCatching {
             json.decodeFromString<KimiErrorResponse>(bodyRaw).error.message
-        }.getOrNull() ?: bodyRaw
+        }.getOrNull() ?: "HTTP error"
         return "#$code $message"
     }
 

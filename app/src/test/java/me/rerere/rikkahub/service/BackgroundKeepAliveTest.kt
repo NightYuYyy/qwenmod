@@ -15,7 +15,6 @@ class BackgroundKeepAliveTest {
         assertEquals(OemFamily.OPPO, detectOemFamily("OPPO", "OPPO"))
         assertEquals(OemFamily.ONEPLUS, detectOemFamily("OnePlus", "OnePlus"))
         assertEquals(OemFamily.REALME, detectOemFamily("realme", "realme"))
-        assertEquals(OemFamily.MOTOROLA, detectOemFamily("motorola", "motorola"))
         assertEquals(OemFamily.OTHER, detectOemFamily("Google", "google"))
     }
 

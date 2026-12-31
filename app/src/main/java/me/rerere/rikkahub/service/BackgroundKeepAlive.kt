@@ -38,7 +38,6 @@ enum class OemFamily {
     OPPO,
     ONEPLUS,
     REALME,
-    MOTOROLA,
     OTHER,
 }
 
@@ -67,7 +66,6 @@ fun detectOemFamily(manufacturer: String, brand: String = manufacturer): OemFami
         "oneplus" in raw -> OemFamily.ONEPLUS
         "realme" in raw -> OemFamily.REALME
         "oppo" in raw || "oplus" in raw || "coloros" in raw -> OemFamily.OPPO
-        "motorola" in raw || "moto" in raw -> OemFamily.MOTOROLA
         else -> OemFamily.OTHER
     }
 }
@@ -80,7 +78,6 @@ fun oemDisplayName(family: OemFamily): String = when (family) {
     OemFamily.OPPO -> "OPPO / ColorOS"
     OemFamily.ONEPLUS -> "一加"
     OemFamily.REALME -> "realme"
-    OemFamily.MOTOROLA -> "Motorola"
     OemFamily.OTHER -> "通用 Android"
 }
 

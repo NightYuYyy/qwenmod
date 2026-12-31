@@ -65,11 +65,13 @@ export function useConversationList({
   const nextOffsetRef = React.useRef<number | null>(0);
   const currentAssistantIdRef = React.useRef<string | null>(currentAssistantId);
   const folderIdRef = React.useRef<string | null>(folderId);
+  const routeIdRef = React.useRef<string | null>(routeId);
   const conversationsRef = React.useRef<ConversationListDto[]>([]);
   const previousAssistantIdRef = React.useRef<string | null>(null);
   const previousFolderIdRef = React.useRef<string | null>(folderId);
   const refreshTimerRef = React.useRef<number | null>(null);
   const listRequestEpochRef = React.useRef(0);
+  const seenInvalidationAssistantsRef = React.useRef<Set<string>>(new Set());
 
   const sortConversations = React.useCallback((items: ConversationListDto[]) => {
     return [...items].sort((left, right) => {
@@ -143,6 +145,10 @@ export function useConversationList({
   }, [folderId]);
 
   React.useEffect(() => {
+    routeIdRef.current = routeId;
+  }, [routeId]);
+
+  React.useEffect(() => {
     conversationsRef.current = conversations;
   }, [conversations]);
 
@@ -160,12 +166,27 @@ export function useConversationList({
       EVENT_CONVERSATION_LIST_INVALIDATE,
       (data) => {
         if (data.assistantId !== currentAssistantIdRef.current) return;
+        // The SSE stream emits an initial snapshot invalidation on connect (and again when
+        // the assistant scope first resolves). The list's own initial fetch covers that state;
+        // skip exactly one invalidation per assistant so opening the page does not refetch.
+        if (!seenInvalidationAssistantsRef.current.has(data.assistantId)) {
+          seenInvalidationAssistantsRef.current.add(data.assistantId);
+          return;
+        }
         scheduleListRefresh();
       },
     );
   }, [scheduleListRefresh]);
 
   React.useEffect(() => {
+    if (!currentAssistantId) {
+      setConversations([]);
+      setHasMore(false);
+      setError(null);
+      setLoading(true);
+      return;
+    }
+
     let active = true;
     const assistantChanged = previousAssistantIdRef.current !== currentAssistantId;
     previousAssistantIdRef.current = currentAssistantId;
@@ -201,8 +222,9 @@ export function useConversationList({
         nextOffsetRef.current = data.nextOffset ?? null;
         setHasMore(data.hasMore);
 
-        if (routeId) {
-          setActiveId(routeId);
+        const currentRouteId = routeIdRef.current;
+        if (currentRouteId) {
+          setActiveId(currentRouteId);
           return;
         }
 
@@ -233,7 +255,7 @@ export function useConversationList({
     pageSize,
     refreshConversations,
     refreshToken,
-    routeId,
+    // routeId intentionally omitted: switching conversations must not refetch the list.
     sortConversations,
   ]);
 

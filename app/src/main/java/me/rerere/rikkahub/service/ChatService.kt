@@ -652,6 +652,9 @@ class ChatService(
 
     fun getFloatingTrackableJobs(): Flow<Map<Uuid, Job>> = sessionManager.getFloatingTrackableJobs()
 
+    fun getAwaitingApprovalConversations(): Flow<Set<Uuid>> =
+        sessionManager.getAwaitingApprovalConversations()
+
     /** 任务槽里的任务在做什么，槽空着时是 null */
     fun getActivityFlow(conversationId: Uuid): Flow<SessionActivity?> =
         sessionManager.getActivityFlow(conversationId)
@@ -676,6 +679,10 @@ class ChatService(
                 conversationId = conversationId,
                 activity = activity,
             )
+            if (activity == SessionActivity.Generating) {
+                // 立刻发一条初始 Live Update，避免刚发送就退出时等不到首个流式更新
+                appEventBus.tryEmit(AppEvent.ChatGenerationStarted(conversationId))
+            }
             try {
                 block()
             } finally {

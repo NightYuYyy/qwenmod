@@ -84,10 +84,10 @@ object DoubaoSearchService : SearchService<SearchServiceOptions.DoubaoOptions> {
                 .build()
 
             httpClient.newCall(request).awaitUse { response ->
-                val responseBody = response.body.string()
                 if (!response.isSuccessful) {
-                    error("Doubao search failed #${response.code}: $responseBody")
+                    error("Doubao search failed #${response.code}")
                 }
+                val responseBody = response.body.string()
                 parseResponse(serviceOptions.mode, responseBody)
             }
         }

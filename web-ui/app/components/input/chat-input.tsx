@@ -631,8 +631,8 @@ function ChatInputInner({
             className="min-h-[40px] max-h-[140px] resize-none border-0 bg-transparent dark:bg-transparent px-1.5 py-1 text-[15px] leading-6 shadow-none focus-visible:ring-0 sm:min-h-[72px] sm:max-h-[220px] sm:p-2 sm:leading-7"
             rows={1}
           />
-          <div className="flex items-center justify-between gap-1.5 sm:gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-0.5">
               <DropdownMenu
                 open={uploadMenuOpen}
                 onOpenChange={setUploadMenuOpen}
@@ -722,47 +722,49 @@ function ChatInputInner({
                 onSelect={handleQuickMessageSelect}
               />
             </div>
-            <div className="flex min-w-0 shrink-0 items-center gap-0.5 sm:gap-1">
+            <div className="flex min-w-0 items-center justify-between gap-1 sm:shrink-0 sm:justify-end">
               <ModelList
                 disabled={!canSwitchModel}
-                className="max-w-[96px] sm:max-w-56"
+                className="min-w-0 flex-1 sm:max-w-56 sm:flex-none"
                 conversation={conversation}
               />
-              <ReasoningPickerButton disabled={!canSwitchModel} conversation={conversation} />
-              {isGenerating ? (
+              <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                <ReasoningPickerButton disabled={!canSwitchModel} conversation={conversation} />
+                {isGenerating ? (
+                  <Button
+                    aria-label={t("chat.stop_generating")}
+                    title={t("chat.stop_generating")}
+                    onClick={() => {
+                      void handleStopAction();
+                    }}
+                    disabled={!canStop || submitting}
+                    size="icon"
+                    className="size-8 shrink-0 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90 sm:size-9"
+                  >
+                    {submitting ? (
+                      <LoaderCircle className="size-4 animate-spin" />
+                    ) : (
+                      <Square className="size-4" />
+                    )}
+                  </Button>
+                ) : null}
                 <Button
-                  aria-label={t("chat.stop_generating")}
-                  title={t("chat.stop_generating")}
+                  aria-label={t("chat.send_message")}
+                  title={sendHint}
                   onClick={() => {
-                    void handleStopAction();
+                    void handleSendAction();
                   }}
-                  disabled={!canStop || submitting}
+                  disabled={sendDisabled}
                   size="icon"
-                  className="size-8 shrink-0 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90 sm:size-9"
+                  className="size-8 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary/25 disabled:text-white/80 sm:size-9"
                 >
-                  {submitting ? (
+                  {submitting && !isGenerating ? (
                     <LoaderCircle className="size-4 animate-spin" />
                   ) : (
-                    <Square className="size-4" />
+                    <ArrowUp className="size-4" />
                   )}
                 </Button>
-              ) : null}
-              <Button
-                aria-label={t("chat.send_message")}
-                title={sendHint}
-                onClick={() => {
-                  void handleSendAction();
-                }}
-                disabled={sendDisabled}
-                size="icon"
-                className="size-8 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary/25 disabled:text-white/80 sm:size-9"
-              >
-                {submitting && !isGenerating ? (
-                  <LoaderCircle className="size-4 animate-spin" />
-                ) : (
-                  <ArrowUp className="size-4" />
-                )}
-              </Button>
+              </div>
             </div>
           </div>
         </div>

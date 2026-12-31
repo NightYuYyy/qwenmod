@@ -27,6 +27,12 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <!-- MOD 3.8.25: 按需唤醒锁（聊天生成、手机操控等本机长任务期间持有，空闲即释放） -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <!-- MOD 3.8.25: 可选粗略定位保活（默认关闭，仅在用户开启且本地任务切后台时使用；不保存坐标） -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+  <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
   <!-- MOD r16: AI 陪看弹幕需要 mediaProjection 类型前台服务做系统内录，并需要悬浮窗权限画全屏弹幕层 -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -190,10 +196,11 @@
           android:scheme="rikkahub" />
       </intent-filter>
     </activity>
+    <!-- location 类型只在用户开启可选粗略定位保活且任务切后台时动态附加 -->
     <service
       android:name=".service.ChatGenerationForegroundService"
       android:exported="false"
-      android:foregroundServiceType="dataSync" />
+      android:foregroundServiceType="dataSync|location" />
     <activity
       android:name=".ui.assistant.AssistantAttachmentActivity"
       android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density"
@@ -290,6 +297,11 @@
     <!-- MOD r14: 通知栏点按读屏的动作接收器 -->
     <receiver
       android:name=".service.ScreenPeekReceiver"
+      android:exported="false" />
+
+    <!-- MOD 3.8.26: 点按 Live Update / 流体云通知时优先展开悬浮小窗 -->
+    <receiver
+      android:name=".service.FloatingPanelLaunchReceiver"
       android:exported="false" />
 
     <!-- MOD r15: 技能录制通知栏「完成保存 / 放弃」接收器 -->

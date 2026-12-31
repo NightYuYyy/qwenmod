@@ -153,7 +153,7 @@ object DeepSeekSearchService : SearchService<SearchServiceOptions.DeepSeekOption
     private fun Response.errorMessage(bodyRaw: String): String {
         val message = runCatching {
             json.decodeFromString<DeepSeekErrorResponse>(bodyRaw).error.message
-        }.getOrNull() ?: bodyRaw
+        }.getOrNull() ?: "HTTP error"
         return "#$code $message"
     }
 

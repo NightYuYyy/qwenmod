@@ -5,6 +5,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.TestPlatformSupport
 import me.rerere.rikkahub.data.skills.SkillMetadata
 import me.rerere.rikkahub.data.skills.SkillPackageQuotaException
 import me.rerere.rikkahub.data.skills.SkillPackageSecurityException
@@ -18,7 +19,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.nio.file.Files
 
 class SkillsToolsTest {
     @get:Rule
@@ -108,9 +108,9 @@ class SkillsToolsTest {
         val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x00, 0x0D, 0x0A, 0x1A)
         skillDir.resolve("assets").apply { mkdirs() }.resolve("icon.png").writeBytes(pngBytes)
 
-        Files.createSymbolicLink(
-            skillDir.resolve("references/escape.md").toPath(),
-            outsideSecret.toPath(),
+        val symlinkCreated = TestPlatformSupport.createSymbolicLinkOrNull(
+            skillDir.resolve("references/escape.md"),
+            outsideSecret,
         )
 
         val tool = createSkillTools(
@@ -132,7 +132,9 @@ class SkillsToolsTest {
         assertTrue(rootText.contains("<file category=\"assets\">assets/icon.png</file>"))
         assertTrue(rootText.contains("<file category=\"templates\">templates/cfg.yaml</file>"))
         assertFalse(rootText.contains(SkillSource.SOURCE_FILE_NAME))
-        assertFalse(rootText.contains("escape.md"))
+        if (symlinkCreated) {
+            assertFalse(rootText.contains("escape.md"))
+        }
 
         val refText = (tool.execute(
             buildJsonObject {
@@ -161,12 +163,14 @@ class SkillsToolsTest {
         }
 
         // Block symlink escape
-        assertThrows(IllegalStateException::class.java) {
-            runBlocking {
-                tool.execute(buildJsonObject {
-                    put("name", "full-skill")
-                    put("path", "references/escape.md")
-                })
+        if (symlinkCreated) {
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    tool.execute(buildJsonObject {
+                        put("name", "full-skill")
+                        put("path", "references/escape.md")
+                    })
+                }
             }
         }
 
@@ -250,10 +254,11 @@ class SkillsToolsTest {
 
         // Reject staging into symlink workspace root
         val symlinkWorkspace = tempFolder.root.resolve("symlink-ws")
-        Files.createSymbolicLink(symlinkWorkspace.toPath(), workspaceRoot.toPath())
-        val unsafeBridge = LocalSkillWorkspaceBridge { symlinkWorkspace }
-        assertThrows(SkillPackageSecurityException::class.java) {
-            runBlocking { unsafeBridge.stageSkill(metadata) }
+        if (TestPlatformSupport.createSymbolicLinkOrNull(symlinkWorkspace, workspaceRoot)) {
+            val unsafeBridge = LocalSkillWorkspaceBridge { symlinkWorkspace }
+            assertThrows(SkillPackageSecurityException::class.java) {
+                runBlocking { unsafeBridge.stageSkill(metadata) }
+            }
         }
     }
 }

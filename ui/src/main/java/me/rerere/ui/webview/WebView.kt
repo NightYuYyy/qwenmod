@@ -1,6 +1,7 @@
 package me.rerere.ui.webview
 
 import android.annotation.SuppressLint
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.util.Log
 import android.view.ViewGroup.LayoutParams
@@ -26,6 +27,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 
 private const val TAG = "WebView"
 
+private fun WebViewState.isDebuggable(): Boolean {
+    val appInfo = webView?.context?.applicationContext?.applicationInfo ?: return false
+    return appInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+}
+
 internal class MyWebChromeClient(private val state: WebViewState) : WebChromeClient() {
     override fun onProgressChanged(view: WebView?, newProgress: Int) {
         state.loadingProgress = newProgress / 100f
@@ -38,13 +44,17 @@ internal class MyWebChromeClient(private val state: WebViewState) : WebChromeCli
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
         state.pushConsoleMessage(consoleMessage)
-        if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR || consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.WARNING) {
+        if (state.isDebuggable() && (
+                consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR ||
+                    consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.WARNING
+                )
+        ) {
             Log.e(
                 TAG,
                 "onConsoleMessage:  ${consoleMessage.message()}  ${consoleMessage.lineNumber()}  ${consoleMessage.sourceId()}"
             )
         }
-        return super.onConsoleMessage(consoleMessage);
+        return super.onConsoleMessage(consoleMessage)
     }
 }
 
@@ -122,10 +132,40 @@ fun WebView(
 
                     onCreated(this)
 
-                    settings.javaScriptEnabled = true // Enable JavaScript
+                    settings.javaScriptEnabled = state.javaScriptEnabled
                     settings.domStorageEnabled = true
-                    settings.allowContentAccess = true
+                    settings.databaseEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    settings.allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    settings.setGeolocationEnabled(false)
+                    settings.mediaPlaybackRequiresUserGesture = true
+                    @Suppress("DEPRECATION")
+                    settings.saveFormData = false
+                    @Suppress("DEPRECATION")
+                    settings.savePassword = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.setSafeBrowsingEnabled(true)
                     settings.apply(state.settings)
+                    // Re-assert security-critical flags after page-specific settings.
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    settings.allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    settings.allowUniversalAccessFromFileURLs = false
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    settings.setGeolocationEnabled(false)
+                    settings.mediaPlaybackRequiresUserGesture = true
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.setSafeBrowsingEnabled(true)
+                    settings.javaScriptEnabled = state.javaScriptEnabled
 
                     // Use the created clients
                     this.webChromeClient = webChromeClient
@@ -139,21 +179,21 @@ fun WebView(
             modifier = Modifier.fillMaxWidth(), // Make WebView fill the width
             onReset = {
                 it.resetState(state.interfaces)
-                Log.d(TAG, "AndroidView: Resetting WebView")
+                if (state.isDebuggable()) Log.d(TAG, "AndroidView: Resetting WebView")
             },
             onRelease = {
                 if (state.webView === it) {
                     state.webView = null
                 }
                 it.release(state.interfaces)
-                Log.d(TAG, "AndroidView: Releasing WebView")
+                if (state.isDebuggable()) Log.d(TAG, "AndroidView: Releasing WebView")
             },
             update = { webView ->
                 state.webView = webView
                 state.interfaces.forEach { (name, obj) ->
                     webView.addJavascriptInterface(obj, name)
                 }
-                Log.d(TAG, "AndroidView: Updating WebView")
+                if (state.isDebuggable()) Log.d(TAG, "AndroidView: Updating WebView")
                 // Ensure clients are updated if state changes (though unlikely here)
                 // webView.webChromeClient = webChromeClient
                 // webView.webViewClient = webViewClient

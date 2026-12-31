@@ -137,13 +137,13 @@ object ExaSearchService : SearchService<SearchServiceOptions.ExaOptions> {
                     val response = runCatching {
                         json.decodeFromString<ExaData>(bodyRaw)
                     }.onFailure {
-                        RedactedLog.w(TAG, "Failed to decode response: ${bodyRaw.truncatedForLog()}", it)
-                        error("Failed to decode response: $bodyRaw")
+                        RedactedLog.w(TAG, "Failed to decode response (${bodyRaw.length} chars): ${it.javaClass.simpleName}")
+                        error("Failed to decode response")
                     }.getOrThrow()
 
                     return@withContext Result.success(mapSearchResult(response))
                 } else {
-                    RedactedLog.w(TAG, "response failed #${response.code}: ${response.body.string()}")
+                    RedactedLog.w(TAG, "response failed #${response.code}")
                     error("response failed #${response.code}")
                 }
             }
@@ -171,13 +171,13 @@ object ExaSearchService : SearchService<SearchServiceOptions.ExaOptions> {
                     val data = runCatching {
                         json.decodeFromString<ExaData>(bodyRaw)
                     }.onFailure {
-                        RedactedLog.w(TAG, "Failed to decode response: ${bodyRaw.truncatedForLog()}", it)
-                        error("Failed to decode response: $bodyRaw")
+                        RedactedLog.w(TAG, "Failed to decode response (${bodyRaw.length} chars): ${it.javaClass.simpleName}")
+                        error("Failed to decode response")
                     }.getOrThrow()
 
                     return@withContext Result.success(mapScrapedResult(data))
                 } else {
-                    RedactedLog.w(TAG, "response failed #${response.code}: ${response.body.string()}")
+                    RedactedLog.w(TAG, "response failed #${response.code}")
                     error("response failed #${response.code}")
                 }
             }

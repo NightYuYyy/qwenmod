@@ -13,7 +13,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.common.android.RedactedLog
-import me.rerere.common.http.CredentialRedactor
 import me.rerere.common.http.awaitUse
 import me.rerere.search.SearchResult.SearchResultItem
 import me.rerere.search.SearchService.Companion.httpClient
@@ -87,7 +86,7 @@ object SearXNGService : SearchService<SearchServiceOptions.SearXNGOptions> {
                 }
                 .build()
 
-            RedactedLog.i(TAG, "search: ${CredentialRedactor.redactUrl(url.toString())}")
+            RedactedLog.i(TAG, "search submitted: ${query.length} chars")
 
             httpClient.newCall(request).awaitUse { response ->
                 if (response.isSuccessful) {
@@ -95,8 +94,8 @@ object SearXNGService : SearchService<SearchServiceOptions.SearXNGOptions> {
                     val searchResponse = runCatching {
                         json.decodeFromString<SearXNGResponse>(bodyRaw)
                     }.onFailure {
-                        RedactedLog.w(TAG, "SearXNG response body: ${bodyRaw.truncatedForLog()}", it)
-                        error("Failed to decode SearXNG response: ${it.message}")
+                        RedactedLog.w(TAG, "Failed to decode SearXNG response (${bodyRaw.length} chars): ${it.javaClass.simpleName}")
+                        error("Failed to decode SearXNG response")
                     }.getOrThrow()
 
                     // 转换为标准格式，取前 N 个结果
@@ -112,8 +111,7 @@ object SearXNGService : SearchService<SearchServiceOptions.SearXNGOptions> {
 
                     return@withContext Result.success(SearchResult(items = items))
                 } else {
-                    val errorBody = response.body?.string()
-                    RedactedLog.w(TAG, "SearXNG API error: ${response.code} - $errorBody")
+                    RedactedLog.w(TAG, "SearXNG request failed with status ${response.code}")
                     error("SearXNG request failed with status ${response.code}")
                 }
             }

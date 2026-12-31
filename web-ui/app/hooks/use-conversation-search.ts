@@ -1,6 +1,7 @@
 import * as React from "react";
 
 let searchOpen = false;
+let returnFocusTarget: HTMLElement | null = null;
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -11,8 +12,24 @@ function emit() {
 
 export function openConversationSearch() {
   if (searchOpen) return;
+  if (typeof document !== "undefined") {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      returnFocusTarget = active;
+    }
+  }
   searchOpen = true;
   emit();
+}
+
+export function takeConversationSearchReturnFocus(): HTMLElement | null {
+  const target = returnFocusTarget;
+  returnFocusTarget = null;
+  return target;
 }
 
 export function setConversationSearchOpen(open: boolean) {

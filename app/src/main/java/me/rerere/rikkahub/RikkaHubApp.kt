@@ -58,6 +58,7 @@ import me.rerere.rikkahub.service.WebServerService
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.DatabaseUtil
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.workspace.SafeDelete
 import me.rerere.workspace.WorkspaceManager
 import okhttp3.OkHttpClient
 import org.koin.android.ext.android.get
@@ -70,7 +71,9 @@ import java.io.File
 private const val TAG = "RikkaHubApp"
 
 const val CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID = "chat_completed"
-const val CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update"
+// 旧版 chat_live_update 渠道以 IMPORTANCE_LOW 创建，系统无法再抬高重要度；改用新渠道并删除旧渠道。
+const val CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update_v2"
+private const val LEGACY_CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update"
 const val WEB_SERVER_NOTIFICATION_CHANNEL_ID = "web_server"
 const val MEDIA_CREATION_NOTIFICATION_CHANNEL_ID = "media_creation"
 const val MEMORY_DREAM_NOTIFICATION_CHANNEL_ID = "memory_dream"
@@ -136,6 +139,13 @@ class RikkaHubApp : Application(), SingletonImageLoader.Factory {
             modules(appModule, viewModelModule, dataSourceModule, repositoryModule)
         }
         this.ensureNotificationChannels()
+        // MOD 3.8.25: 记录曾经开启过 Phone Use，并在有 Shizuku 授权时补回被系统丢掉的无障碍条目
+        runCatching {
+            if (me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem(this)) {
+                me.rerere.rikkahub.service.KeepAlivePrefs.markPhoneUseEnabled(this)
+            }
+            me.rerere.rikkahub.service.AccessibilityAutoRestore.maybeRestore(this, "app_start")
+        }.onFailure { Log.w(TAG, "keep-alive accessibility restore check failed", it) }
         // MOD r14: 通知栏读屏快捷入口（已开启 Phone Use 且用户没隐藏时显示）
         runCatching {
             if (me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem(this)) {
@@ -250,7 +260,7 @@ class RikkaHubApp : Application(), SingletonImageLoader.Factory {
         get<AppScope>().launch(Dispatchers.IO) {
             val dir = appTempFolder
             if (dir.exists()) {
-                dir.deleteRecursively()
+                SafeDelete.deleteTree(dir)
             }
         }
     }
@@ -260,7 +270,7 @@ class RikkaHubApp : Application(), SingletonImageLoader.Factory {
             runCatching {
                 val dir = File(filesDir, FileFolders.TOOL_OUTPUTS)
                 if (dir.exists()) {
-                    dir.deleteRecursively()
+                    SafeDelete.deleteTree(dir)
                 }
             }
         }
@@ -339,6 +349,11 @@ class RikkaHubApp : Application(), SingletonImageLoader.Factory {
 
     private fun ensureNotificationChannels() {
         val notificationManager = NotificationManagerCompat.from(this)
+        // 3.8.26: 删掉旧的低重要度 Live Update 渠道，避免系统通知设置里残留同名渠道。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(android.app.NotificationManager::class.java)
+                ?.deleteNotificationChannel(LEGACY_CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID)
+        }
         val chatCompletedChannel = NotificationChannelCompat
             .Builder(
                 CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,

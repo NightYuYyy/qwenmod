@@ -5,6 +5,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import me.rerere.rikkahub.TestPlatformSupport
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,7 +21,6 @@ import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -403,9 +403,10 @@ class SkillPackageImporterTest {
         val srcDir = tempFolder.newFolder("dir-with-symlink")
         val outside = tempFolder.newFile("outside-secret.txt").apply { writeText("secret") }
         srcDir.resolve("SKILL.md").writeText("---\nname: sym-dir\ndescription: test\n---\nbody")
-        Files.createSymbolicLink(srcDir.resolve("leak.txt").toPath(), outside.toPath())
-        assertThrows(SkillPackageSecurityException::class.java) {
-            importer.importFromDirectory(srcDir)
+        if (TestPlatformSupport.createSymbolicLinkOrNull(srcDir.resolve("leak.txt"), outside)) {
+            assertThrows(SkillPackageSecurityException::class.java) {
+                importer.importFromDirectory(srcDir)
+            }
         }
     }
 

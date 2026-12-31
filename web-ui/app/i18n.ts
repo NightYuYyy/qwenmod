@@ -14,6 +14,12 @@ import zhCNPage from "./locales/zh-CN/page.json";
 
 const SUPPORTED_LANGUAGES = ["zh-CN", "en-US"] as const;
 
+function applyDocumentLanguage(language: string) {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = language;
+  }
+}
+
 function getInitialLanguage(): (typeof SUPPORTED_LANGUAGES)[number] {
   if (typeof window === "undefined") {
     return "zh-CN";
@@ -59,6 +65,9 @@ void i18n.on("languageChanged", (language) => {
   if (typeof window !== "undefined") {
     window.localStorage.setItem("lang", language);
   }
+  applyDocumentLanguage(language);
 });
+
+applyDocumentLanguage(i18n.language);
 
 export default i18n;

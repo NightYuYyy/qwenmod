@@ -1,4 +1,4 @@
-import Markdown from "~/components/markdown/markdown";
+import Markdown from "~/components/markdown/lazy-markdown";
 
 interface TextPartProps {
   text: string;

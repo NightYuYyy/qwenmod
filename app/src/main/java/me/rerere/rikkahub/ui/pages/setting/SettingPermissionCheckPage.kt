@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.setting
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -48,9 +49,13 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.phoneuse.isPhoneUseCheckedInSystem
+import me.rerere.rikkahub.service.AccessibilityAutoRestore
 import me.rerere.rikkahub.service.BackgroundKeepAlive
 import me.rerere.rikkahub.service.BackgroundSelfTest
 import me.rerere.rikkahub.service.AssistantRoleState
+import me.rerere.rikkahub.service.KeepAliveLocationAuth
+import me.rerere.rikkahub.service.KeepAliveLocationAuthorization
+import me.rerere.rikkahub.service.KeepAlivePrefs
 import me.rerere.rikkahub.service.KeepAliveShortcut
 import me.rerere.rikkahub.service.FloatingWakePrefs
 import me.rerere.rikkahub.service.assistantRoleState
@@ -139,6 +144,12 @@ fun SettingPermissionCheckPage() {
         mutableStateOf(BackgroundSelfTest.lastNotificationResult(context).orEmpty())
     }
     var alarmTestState by remember { mutableStateOf(BackgroundSelfTest.alarmTestState(context)) }
+    var silentAudioEnabled by remember { mutableStateOf(KeepAlivePrefs.isSilentAudioEnabled(context)) }
+    var locationProtectionEnabled by remember {
+        mutableStateOf(KeepAlivePrefs.isLocationProtectionEnabled(context))
+    }
+    var a11yRestoreEnabled by remember { mutableStateOf(KeepAlivePrefs.isA11yRestoreEnabled(context)) }
+    var locationAuth by remember { mutableStateOf(KeepAliveLocationAuth.state(context)) }
 
     fun refresh() {
         runtimeStates = groups.associate { it.key to context.runtimePermissionState(it) }
@@ -148,6 +159,14 @@ fun SettingPermissionCheckPage() {
         wakeAutoListen.value = FloatingWakePrefs.isAutoListenOnWake(context)
         keepAliveStatus = BackgroundKeepAlive.loadStatus(context)
         alarmTestState = BackgroundSelfTest.alarmTestState(context)
+        silentAudioEnabled = KeepAlivePrefs.isSilentAudioEnabled(context)
+        locationProtectionEnabled = KeepAlivePrefs.isLocationProtectionEnabled(context)
+        a11yRestoreEnabled = KeepAlivePrefs.isA11yRestoreEnabled(context)
+        locationAuth = KeepAliveLocationAuth.state(context)
+        if (runCatching { isPhoneUseCheckedInSystem(context) }.getOrDefault(false)) {
+            KeepAlivePrefs.markPhoneUseEnabled(context)
+        }
+        AccessibilityAutoRestore.maybeRestore(context, "permission_page")
     }
 
     // 从系统设置页返回后自动刷新
@@ -160,6 +179,41 @@ fun SettingPermissionCheckPage() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         refresh()
+    }
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refresh()
+        if (locationProtectionEnabled &&
+            KeepAliveLocationAuth.state(context) == KeepAliveLocationAuthorization.NEEDS_BACKGROUND
+        ) {
+            context.openAppDetailsSettings()
+        }
+    }
+
+    fun locationAuthLabel(): String = when (locationAuth) {
+        KeepAliveLocationAuthorization.MISSING_COARSE -> "未授予粗略位置权限"
+        KeepAliveLocationAuthorization.NEEDS_BACKGROUND -> "未授予后台定位（需在系统设置选“始终允许”）"
+        KeepAliveLocationAuthorization.SERVICES_OFF -> "系统定位开关已关闭"
+        KeepAliveLocationAuthorization.READY -> "已就绪（粗略定位 + 后台定位）"
+    }
+
+    fun requestLocationAuthorization() {
+        when (locationAuth) {
+            KeepAliveLocationAuthorization.MISSING_COARSE -> locationPermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+            KeepAliveLocationAuthorization.NEEDS_BACKGROUND -> context.openAppDetailsSettings()
+            KeepAliveLocationAuthorization.SERVICES_OFF -> runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure {
+                context.openAppDetailsSettings()
+            }
+            KeepAliveLocationAuthorization.READY -> Unit
+        }
     }
 
     val specialRows = buildList {
@@ -431,6 +485,72 @@ fun SettingPermissionCheckPage() {
                                 Text("闹钟渠道：${if (keepAliveStatus.alarmChannelEnabled) "可送达" else "被关闭"}；提醒渠道：${if (keepAliveStatus.reminderChannelEnabled) "可送达" else "被关闭"}")
                                 Text("悬浮窗：${if (keepAliveStatus.overlayAllowed) "已允许" else "未允许"}；无障碍：${if (keepAliveStatus.accessibilityEnabled) "已开启" else "未开启"}；通知使用权：${if (keepAliveStatus.notificationListenerEnabled) "已开启" else "未开启"}")
                             }
+                        },
+                    )
+                }
+            }
+
+            // MOD 3.8.25: 可选保活增强；静音音频/定位默认关闭，无障碍自动补回默认开启
+            item {
+                CardGroup(title = { Text("后台保活增强（可选）") }) {
+                    item(
+                        headlineContent = { Text("静音音频保活") },
+                        supportingContent = {
+                            Text("默认关闭。仅在本机生成任务切到后台时循环播放无声 PCM 保活，略增耗电；不录音、不抢音频焦点，不影响通话和朗读。")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = silentAudioEnabled,
+                                onCheckedChange = { checked ->
+                                    silentAudioEnabled = checked
+                                    KeepAlivePrefs.setSilentAudioEnabled(context, checked)
+                                },
+                            )
+                        },
+                    )
+                    item(
+                        headlineContent = { Text("粗略定位保活") },
+                        supportingContent = {
+                            Text("默认关闭。仅在本机任务切到后台时订阅粗略定位保活，略增耗电；不保存、不上传坐标。\n当前定位权限：${locationAuthLabel()}")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = locationProtectionEnabled,
+                                onCheckedChange = { checked ->
+                                    locationProtectionEnabled = checked
+                                    KeepAlivePrefs.setLocationProtectionEnabled(context, checked)
+                                    if (checked) {
+                                        locationAuth = KeepAliveLocationAuth.state(context)
+                                        requestLocationAuthorization()
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    if (locationProtectionEnabled && locationAuth != KeepAliveLocationAuthorization.READY) {
+                        item(
+                            onClick = { requestLocationAuthorization() },
+                            headlineContent = { Text("去授权定位权限") },
+                            supportingContent = { Text("需要粗略位置，并把系统位置权限设为“始终允许”；点此按缺失项跳转。") },
+                            trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
+                        )
+                    }
+                    item(
+                        headlineContent = { Text("无障碍自动补回") },
+                        supportingContent = {
+                            Text("默认开启，需要已授权 Shizuku。发现系统无障碍勾选丢失时，只追加千问自己的条目，不删除、不改动其他应用条目。")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = a11yRestoreEnabled,
+                                onCheckedChange = { checked ->
+                                    a11yRestoreEnabled = checked
+                                    KeepAlivePrefs.setA11yRestoreEnabled(context, checked)
+                                    if (checked) {
+                                        AccessibilityAutoRestore.maybeRestore(context, "settings_toggle")
+                                    }
+                                },
+                            )
                         },
                     )
                 }

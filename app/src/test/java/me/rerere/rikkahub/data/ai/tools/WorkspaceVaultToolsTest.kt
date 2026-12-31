@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.TestPlatformSupport
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -39,6 +40,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -154,6 +156,10 @@ class WorkspaceVaultToolsTest {
 
     @Test
     fun workspaceSearchNotesMatchesTitleFrontmatterTagsHeadingsAndSkipsIgnoredAndBinary() = runTest {
+        assumeTrue(
+            "WorkspaceStorageMount 使用 POSIX 绝对路径作为 PRoot guest 挂载点，Windows 盘符路径不适用",
+            TestPlatformSupport.isPosixHost,
+        )
         File(vaultDir, "Projects").apply {
             mkdirs()
             File(this, "minis-roadmap.md").writeText(
@@ -270,6 +276,10 @@ class WorkspaceVaultToolsTest {
 
     @Test
     fun workspaceWriteAndEditRejectObsidianPathsIncludingTraversalCaseAndSymlink() = runTest {
+        assumeTrue(
+            "WorkspaceStorageMount 使用 POSIX 绝对路径作为 PRoot guest 挂载点，Windows 盘符路径不适用",
+            TestPlatformSupport.isPosixHost,
+        )
         val notesDir = File(vaultDir, "Notes").apply { mkdirs() }
         // 在挂载目录内创建指向 .obsidian 的真实符号链接，验证软链逃逸同样被拒绝
         val symlinkToObsidian = File(notesDir, "obsidian-link")
@@ -369,6 +379,10 @@ class WorkspaceVaultToolsTest {
 
     @Test
     fun atomicMarkdownWriteAndEditNeverTruncateExistingNoteWhenStageFails() = runTest {
+        assumeTrue(
+            "WorkspaceStorageMount 使用 POSIX 绝对路径作为 PRoot guest 挂载点，Windows 盘符路径不适用",
+            TestPlatformSupport.isPosixHost,
+        )
         val tools = createWorkspaceTools(
             workspaceId = workspaceId,
             workspaceRepository = repository,

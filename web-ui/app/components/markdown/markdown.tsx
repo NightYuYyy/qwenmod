@@ -62,7 +62,7 @@ function preProcess(content: string): string {
   return result;
 }
 
-type MarkdownProps = {
+export type MarkdownProps = {
   content: string;
   className?: string;
   onClickCitation?: (id: string) => void;

@@ -9,9 +9,11 @@ import io.ktor.server.cio.CIO
 import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.http.content.ETagProvider
 import io.ktor.server.http.content.singlePageApplication
 import io.ktor.server.http.content.staticResources
 import io.ktor.server.plugins.compression.Compression
+import io.ktor.server.plugins.conditionalheaders.ConditionalHeaders
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.request.path
 import io.ktor.server.response.header
@@ -119,6 +121,7 @@ fun startWebServer(
 ): EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration> {
     return embeddedServer(CIO, port = port, host = host, module = {
         install(Compression)
+        install(ConditionalHeaders)
         install(CORS) {
             allowHeader(HttpHeaders.ContentType)
             allowHeader(HttpHeaders.Authorization)
@@ -155,6 +158,16 @@ fun startWebServer(
             staticResources("/", "static") {
                 default("index.html")
                 enableAutoHeadResponse()
+                etag(ETagProvider.StrongSha256)
+                modify { resource, call ->
+                    val resourcePath = resource.path
+                    val cacheControl = when {
+                        resourcePath.endsWith(".html") -> "no-cache"
+                        resourcePath.contains("/assets/") -> "public, max-age=31536000, immutable"
+                        else -> "public, max-age=3600"
+                    }
+                    call.response.header(HttpHeaders.CacheControl, cacheControl)
+                }
                 singlePageApplication()
             }
         }

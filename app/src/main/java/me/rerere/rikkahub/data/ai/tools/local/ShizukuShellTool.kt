@@ -145,7 +145,7 @@ internal fun assessShizukuShellBatch(commands: List<String>): ShellCommandVerdic
  * Keeps one Shizuku UserService connection alive for the shell tool so repeated calls don't
  * respawn the shell-uid process each time. Mirrors VirtualScreenManager's binding pattern.
  */
-private class ShizukuShellServiceHolder(context: Context) {
+internal class ShizukuShellServiceHolder(context: Context) {
     private val appContext = context.applicationContext
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(ComponentName(appContext, ShizukuShellUserService::class.java))
@@ -533,4 +533,78 @@ internal fun buildShizukuShellTool(context: Context): Tool {
             }
         }
     )
+}
+
+internal data class InternalShizukuShellResult(
+    val exitCode: Int,
+    val stdout: String,
+    val stderr: String,
+    val error: String?,
+)
+
+/**
+ * 仅供应用自身保活逻辑（如无障碍条目补回）复用 Shizuku shell 通道执行极少数固定命令。
+ * 不经过模型工具，不接受用户输入，也不用于替代 shizuku_shell 工具。
+ */
+internal object ShizukuInternalShell {
+    private const val TAG_INTERNAL = "ShizukuInternalShell"
+    private const val MAX_OUTPUT_CHARS = 8_000
+    private const val CALL_GRACE_MS = 1_500L
+
+    @Volatile
+    private var holder: ShizukuShellServiceHolder? = null
+    private val holderLock = Any()
+
+    private fun holder(context: Context): ShizukuShellServiceHolder {
+        holder?.let { return it }
+        return synchronized(holderLock) {
+            holder ?: ShizukuShellServiceHolder(context.applicationContext).also { holder = it }
+        }
+    }
+
+    suspend fun exec(
+        context: Context,
+        command: String,
+        timeoutMs: Int = 4_000,
+    ): InternalShizukuShellResult {
+        val serviceHolder = holder(context)
+        val service = try {
+            withTimeoutOrNull(timeoutMs + CALL_GRACE_MS) { serviceHolder.acquire() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG_INTERNAL, "bind failed", t)
+            return InternalShizukuShellResult(-1, "", "", "bind failed: ${t.javaClass.simpleName}: ${t.message.orEmpty()}")
+        }
+        if (service == null) {
+            return InternalShizukuShellResult(-1, "", "", "bind timed out")
+        }
+        val raw = try {
+            withTimeoutOrNull(timeoutMs + CALL_GRACE_MS) {
+                service.execShell(command, timeoutMs, MAX_OUTPUT_CHARS)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            serviceHolder.invalidate(service)
+            Log.w(TAG_INTERNAL, "execShell failed", t)
+            return InternalShizukuShellResult(-1, "", "", "execShell failed: ${t.javaClass.simpleName}: ${t.message.orEmpty()}")
+        }
+        if (raw == null) {
+            serviceHolder.invalidate(service)
+            return InternalShizukuShellResult(-1, "", "", "execShell timed out")
+        }
+        return try {
+            val obj = Json.parseToJsonElement(raw).jsonObject
+            InternalShizukuShellResult(
+                exitCode = obj["exit_code"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: -1,
+                stdout = obj["stdout"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                stderr = obj["stderr"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                error = obj["error"]?.jsonPrimitive?.contentOrNull,
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG_INTERNAL, "parse result failed: $raw", t)
+            InternalShizukuShellResult(-1, "", "", "parse result failed: ${t.message.orEmpty()}")
+        }
+    }
 }

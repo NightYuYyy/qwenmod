@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.service
 
+import android.app.Application
+import android.app.NotificationManager
+import android.os.Build
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -20,8 +23,10 @@ import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.data.ai.tools.local.PHONE_USE_TOOL_NAME
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.utils.NotificationUtil
 import kotlin.uuid.Uuid
 import java.util.concurrent.atomic.AtomicLong
 
@@ -38,13 +43,20 @@ data class FloatingChatWindow(
  * 只在开关打开、应用在后台时工作：切到后台时正在生成的会话，以及之后开始生成的会话成为目标；
  * 助手自己的回合和在助手里批准的任务，等助手离开后才算开始；
  * 生成结束后继续显示，方便直接回复推进，用户关掉后等下一个开始生成的会话。
+ * 在有可用 Live Update / 流体云能力的设备上，生成期间先隐藏自动出现的气泡，由流体云/灵动岛展示进度；
+ * 只有 Live Update 真正发布成功后才会隐藏，避免刚退出应用时两者都不显示。
+ * 任务结束后再显示带“完成”状态的悬浮球；等待工具审批/回答时也始终显示悬浮球。
+ * 手动展开的小窗和 Phone Use 自动展开不受影响。
+ * 在不支持 Live Update 的设备上保持全程显示悬浮球。
  * 用了 Phone Use 的一轮结束时自动展开成面板。
  * 回到前台时全部重置，在应用里看着生成完的会话，切到后台不会再弹出来。
  */
 class ChatFloatingTracker(
+    private val context: Application,
     appScope: AppScope,
     lazyChatService: Lazy<ChatService>,
-    settingsStore: SettingsStore,
+    private val settingsStore: SettingsStore,
+    private val liveUpdateStatus: LiveUpdateStatus,
 ) {
     // 只在后台用到，进程启动时不急着创建 ChatService
     private val chatService by lazyChatService
@@ -162,11 +174,44 @@ class ChatFloatingTracker(
         val focusRequestId: Long = 0,
     )
 
-    // 每次切到后台从头开始，这时已经在生成的会话也算刚开始
+    // 每次切到后台从头开始，这时已经在生成或等待审批的会话也算刚开始
     private fun trackInBackground(): Flow<FloatingChatWindow?> =
-        merge(chatService.getFloatingTrackableJobs().map { Action.JobsChanged(it.keys) }, actions)
-            .scan(TrackingState()) { state, action -> state.reduce(action, ::usedPhoneUse) }
+        merge(
+            combine(
+                chatService.getFloatingTrackableJobs(),
+                chatService.getAwaitingApprovalConversations(),
+            ) { jobs, awaitingApproval ->
+                Action.JobsChanged(jobs.keys, awaitingApproval)
+            },
+            actions,
+            liveUpdateStatus.conversationId.map { Action.LiveUpdateChanged(it) },
+        )
+            .scan(TrackingState()) { state, action ->
+                state.reduce(
+                    action,
+                    suppressBubbleWhileGenerating = isLiveUpdateActive(),
+                    expandWhenFinished = ::usedPhoneUse,
+                )
+            }
             .map { it.window }
+
+    /**
+     * 当前设备/设置是否真的会展示 Android 16 标准 Live Update。
+     * 一切条件都满足时才在生成期间隐藏悬浮球；不满足则继续全程显示悬浮球。
+     */
+    private fun isLiveUpdateActive(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
+        val displaySetting = settingsStore.settingsFlow.value.displaySetting
+        if (!displaySetting.enableNotificationOnMessageGeneration) return false
+        if (!displaySetting.enableLiveUpdateNotification) return false
+        if (!NotificationUtil.hasNotificationPermission(context)) return false
+        if (!NotificationUtil.canPostPromotedNotifications(context)) return false
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return true
+        val channel = runCatching {
+            manager.getNotificationChannel(CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID)
+        }.getOrNull()
+        return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
+    }
 
     // 生成结束时本轮的回复还留着，下一轮开始才清掉
     private fun usedPhoneUse(conversationId: Uuid): Boolean {
@@ -179,7 +224,11 @@ class ChatFloatingTracker(
     }
 
     internal sealed interface Action {
-        data class JobsChanged(val running: Set<Uuid>) : Action
+        data class JobsChanged(
+            val running: Set<Uuid>,
+            val awaitingApproval: Set<Uuid> = emptySet(),
+        ) : Action
+        data class LiveUpdateChanged(val conversationId: Uuid?) : Action
         data object Expand : Action
         data class ExpandFocus(val focusRequestId: Long) : Action
         data object Collapse : Action
@@ -189,40 +238,68 @@ class ChatFloatingTracker(
     // 状态转移是纯函数，单测直接覆盖
     internal data class TrackingState(
         val running: Set<Uuid> = emptySet(),
+        val awaitingApproval: Set<Uuid> = emptySet(),
         val target: Uuid? = null,
         val expanded: Boolean = false,
         val focusRequestId: Long = 0,
+        val suppressBubbleWhileGenerating: Boolean = false,
+        val liveUpdateConversationId: Uuid? = null,
     ) {
         val window: FloatingChatWindow?
-            get() = target?.let { FloatingChatWindow(it, expanded, focusRequestId) }
+            get() {
+                val target = target ?: return null
+                // 生成中且未展开、且 Live Update 已为该会话成功发布时才隐藏悬浮球；
+                // 等待审批/回答时始终显示悬浮球；任务结束后恢复完成态悬浮球。
+                if (
+                    !expanded &&
+                    suppressBubbleWhileGenerating &&
+                    target in running &&
+                    target !in awaitingApproval &&
+                    liveUpdateConversationId == target
+                ) {
+                    return null
+                }
+                return FloatingChatWindow(target, expanded, focusRequestId)
+            }
 
         /**
          * [expandWhenFinished] 决定目标会话这一轮结束时要不要自动展开面板。
          * Phone Use 的轮次停下来（做完、出错、等审批或等回答）时用户正看着别的应用，结果或要处理的事直接展开给他看；
          * 普通聊天不展开，切出去做别的事时不被打断。
+         * [suppressBubbleWhileGenerating] 为 true 表示当前会展示 Live Update，生成中隐藏自动气泡。
          */
-        fun reduce(action: Action, expandWhenFinished: (Uuid) -> Boolean = { false }): TrackingState = when (action) {
-            is Action.JobsChanged -> {
-                // 同时开始的会话任取一个
-                val started = (action.running - running).lastOrNull()
-                val finished = target?.takeIf { started == null && it in running && it !in action.running }
-                val newTarget = started ?: target
-                val newExpanded = expanded || (finished != null && expandWhenFinished(finished))
-                copy(
-                    running = action.running,
-                    target = newTarget,
-                    expanded = newExpanded,
-                    focusRequestId = if (newTarget != target || !newExpanded) 0 else focusRequestId,
-                )
-            }
+        fun reduce(
+            action: Action,
+            suppressBubbleWhileGenerating: Boolean = false,
+            expandWhenFinished: (Uuid) -> Boolean = { false },
+        ): TrackingState {
+            val updated = when (action) {
+                is Action.JobsChanged -> {
+                    // 同时开始的会话任取一个；新出现的待审批会话优先成为目标
+                    val started = (action.running - running).lastOrNull()
+                    val newlyAwaiting = (action.awaitingApproval - awaitingApproval).lastOrNull()
+                    val finished = target?.takeIf { started == null && it in running && it !in action.running }
+                    val newTarget = newlyAwaiting ?: started ?: target
+                    val newExpanded = expanded || (finished != null && expandWhenFinished(finished))
+                    copy(
+                        running = action.running,
+                        awaitingApproval = action.awaitingApproval,
+                        target = newTarget,
+                        expanded = newExpanded,
+                        focusRequestId = if (newTarget != target || !newExpanded) 0 else focusRequestId,
+                    )
+                }
 
-            Action.Expand -> copy(expanded = target != null, focusRequestId = 0)
-            is Action.ExpandFocus -> copy(
-                expanded = target != null,
-                focusRequestId = if (target != null) action.focusRequestId else 0,
-            )
-            Action.Collapse -> copy(expanded = false, focusRequestId = 0)
-            Action.Dismiss -> copy(target = null, expanded = false, focusRequestId = 0)
+                is Action.LiveUpdateChanged -> copy(liveUpdateConversationId = action.conversationId)
+                Action.Expand -> copy(expanded = target != null, focusRequestId = 0)
+                is Action.ExpandFocus -> copy(
+                    expanded = target != null,
+                    focusRequestId = if (target != null) action.focusRequestId else 0,
+                )
+                Action.Collapse -> copy(expanded = false, focusRequestId = 0)
+                Action.Dismiss -> copy(target = null, expanded = false, focusRequestId = 0)
+            }
+            return updated.copy(suppressBubbleWhileGenerating = suppressBubbleWhileGenerating)
         }
     }
 }

@@ -52,6 +52,29 @@ class RootfsInstallerTest {
     }
 
     @Test
+    fun `extract preserves hardlink entries when supported`() {
+        val archive = tmp.newFile("rootfs.tar.gz")
+        GZIPOutputStream(archive.outputStream()).use { out ->
+            out.writeTarEntry("bin/", '5', ByteArray(0))
+            out.writeTarEntry("bin/tool", '0', "tool-data".toByteArray())
+            out.writeTarEntry("bin/tool-alias", '1', ByteArray(0), linkName = "bin/tool")
+            out.write(ByteArray(TAR_BLOCK * 2))
+        }
+
+        val target = tmp.newFolder("out")
+        createInstaller().extractTar(archive, target) {}
+
+        val source = File(target, "bin/tool")
+        val alias = File(target, "bin/tool-alias")
+        assertEquals("tool-data", alias.readText())
+        assertTrue(
+            "hardlink 应共享 inode，或在不可用时降级为符号链接/副本",
+            Files.isSameFile(source.toPath(), alias.toPath()) ||
+                Files.isSymbolicLink(alias.toPath())
+        )
+    }
+
+    @Test
     fun `extract handles alpine style rootfs`() {
         // Alpine minirootfs 以根目录条目 "./" 开头, 且 /bin/sh 是指向 /bin/busybox 的绝对路径软链
         val archive = tmp.newFile("rootfs.tar.gz")

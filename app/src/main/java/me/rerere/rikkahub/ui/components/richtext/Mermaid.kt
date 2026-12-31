@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.richtext
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
@@ -13,9 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.ui.toast.ToastType
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.richtext.preview.INLINE_PREVIEW_BRIDGE_NAME
@@ -84,33 +89,34 @@ internal fun Mermaid(
     val activity = LocalActivity.current
     val toaster = LocalToaster.current
 
-    val jsInterface = remember(activity, context, toaster) {
+    val scope = rememberCoroutineScope()
+    val jsInterface = remember(activity, context, toaster, scope) {
         MermaidInterface(
             onExportImage = { base64Image ->
-                runCatching {
-                    activity?.let {
+                scope.launch {
+                    val bitmap = withContext(Dispatchers.Default) {
+                        decodeMermaidBitmap(base64Image)
+                    }
+                    val saved = if (bitmap != null && activity != null) {
                         try {
-                            val imageBytes = Base64.decode(base64Image, Base64.DEFAULT)
-                            val bitmap =
-                                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
                             context.exportImage(
-                                it,
+                                activity,
                                 bitmap,
                                 "mermaid_${System.currentTimeMillis()}.png"
                             )
-                        } catch (e: Exception) {
-                            e.printStackTrace()
+                        } finally {
+                            bitmap.recycle()
                         }
+                    } else {
+                        bitmap?.recycle()
+                        false
                     }
                     toaster.show(
-                        context.getString(R.string.mermaid_export_success),
-                        type = ToastType.Success
-                    )
-                }.onFailure {
-                    it.printStackTrace()
-                    toaster.show(
-                        context.getString(R.string.mermaid_export_failed),
-                        type = ToastType.Error
+                        context.getString(
+                            if (saved) R.string.mermaid_export_success
+                            else R.string.mermaid_export_failed
+                        ),
+                        type = if (saved) ToastType.Success else ToastType.Error
                     )
                 }
             }
@@ -148,6 +154,37 @@ internal fun Mermaid(
     InlinePreviewBox(heightState, modifier) { webModifier ->
         InlinePreviewWebView(state, webModifier)
     }
+}
+
+internal const val MAX_MERMAID_EXPORT_BYTES = 20 * 1024 * 1024
+internal const val MAX_MERMAID_EXPORT_DIMENSION = 8192
+internal const val MAX_MERMAID_EXPORT_PIXELS = 16_000_000L
+internal const val MAX_MERMAID_EXPORT_BASE64_CHARS =
+    ((MAX_MERMAID_EXPORT_BYTES + 2) / 3) * 4
+
+internal fun isMermaidBase64LengthAllowed(length: Int): Boolean =
+    length in 1..MAX_MERMAID_EXPORT_BASE64_CHARS
+
+internal fun isMermaidImageSizeAllowed(byteCount: Int, width: Int, height: Int): Boolean {
+    if (byteCount <= 0 || byteCount > MAX_MERMAID_EXPORT_BYTES) return false
+    if (width <= 0 || height <= 0) return false
+    if (width > MAX_MERMAID_EXPORT_DIMENSION || height > MAX_MERMAID_EXPORT_DIMENSION) return false
+    return width.toLong() * height.toLong() <= MAX_MERMAID_EXPORT_PIXELS
+}
+
+internal fun decodeMermaidBitmap(base64Image: String): Bitmap? {
+    if (base64Image.isBlank() || !isMermaidBase64LengthAllowed(base64Image.length)) return null
+    val imageBytes = runCatching {
+        Base64.decode(base64Image, Base64.DEFAULT)
+    }.getOrNull() ?: return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+    if (!isMermaidImageSizeAllowed(imageBytes.size, bounds.outWidth, bounds.outHeight)) {
+        return null
+    }
+    return runCatching {
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+    }.getOrNull()
 }
 
 private class MermaidInterface(
@@ -264,10 +301,26 @@ internal fun buildMermaidHtml(
                     const svgRect = svgElement.getBoundingClientRect();
                     const width = svgRect.width;
                     const height = svgRect.height;
+                    if (!(width > 0) || !(height > 0)) {
+                        AndroidInterface.exportImage('');
+                        return;
+                    }
 
-                    const scaleFactor = window.devicePixelRatio * 2;
-                    canvas.width = width * scaleFactor;
-                    canvas.height = height * scaleFactor;
+                    const maxDimension = 8192;
+                    const maxPixels = 16000000;
+                    const preferredScale = (window.devicePixelRatio || 1) * 2;
+                    const scaleFactor = Math.min(
+                        preferredScale,
+                        maxDimension / width,
+                        maxDimension / height,
+                        Math.sqrt(maxPixels / (width * height))
+                    );
+                    if (!isFinite(scaleFactor) || scaleFactor <= 0) {
+                        AndroidInterface.exportImage('');
+                        return;
+                    }
+                    canvas.width = Math.max(1, Math.floor(width * scaleFactor));
+                    canvas.height = Math.max(1, Math.floor(height * scaleFactor));
 
                     const svgXml = new XMLSerializer().serializeToString(svgElement);
                     const svgBase64 = btoa(unescape(encodeURIComponent(svgXml)));

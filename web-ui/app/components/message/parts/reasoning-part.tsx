@@ -1,6 +1,6 @@
 import * as React from "react";
-import { ChevronDown, ChevronRight, Brain } from "lucide-react";
-import Markdown from "~/components/markdown/markdown";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import Markdown from "~/components/markdown/lazy-markdown";
 import Think from "~/assets/think.svg?react";
 
 interface ReasoningPartProps {

@@ -404,44 +404,58 @@ var created: File? = null
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    suspend fun saveMessageImage(activityContext: Context, image: String) = withContext(Dispatchers.IO) {
-        val activity = requireNotNull(activityContext.getActivity()) { "Activity not found" }
-        when {
-            image.startsWith("data:image") -> {
-                val byteArray = Base64.decode(image.substringAfter("base64,").toByteArray())
-                val bitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
-                activityContext.exportImage(activity, bitmap)
-            }
-
-            image.startsWith("file:") -> {
-                val file = image.toUri().toFile()
-                activityContext.exportImageFile(activity, file)
-            }
-
-            image.startsWith("/") -> {
-                activityContext.exportImageFile(activity, File(image))
-            }
-
-            image.startsWith("http") -> {
-                runCatching {
-                    val url = URL(image)
-                    val connection = url.openConnection() as HttpURLConnection
-                    connection.connect()
-
-                    if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                        val bitmap = BitmapFactory.decodeStream(connection.inputStream)
-                        activityContext.exportImage(activity, bitmap)
-                    } else {
-                        Log.e(
-                            TAG,
-                            "saveMessageImage: Failed to download image from ${CredentialRedactor.redactUrl(image)}, " +
-                                "response code: ${connection.responseCode}"
-                        )
+    suspend fun saveMessageImage(activityContext: Context, image: String) {
+        withContext(Dispatchers.IO) {
+            val activity = requireNotNull(activityContext.getActivity()) { "Activity not found" }
+            when {
+                image.startsWith("data:image") -> {
+                    val byteArray = Base64.decode(image.substringAfter("base64,").toByteArray())
+                    val bitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.size)
+                        ?: error("Failed to decode image")
+                    if (!activityContext.exportImage(activity, bitmap)) {
+                        Log.w(TAG, "saveMessageImage: failed to save data image")
                     }
-                }.getOrNull()
-            }
+                    bitmap.recycle()
+                }
 
-            else -> error("Invalid image format")
+                image.startsWith("file:") -> {
+                    val file = image.toUri().toFile()
+                    if (!activityContext.exportImageFile(activity, file)) {
+                        Log.w(TAG, "saveMessageImage: failed to save image file")
+                    }
+                }
+
+                image.startsWith("/") -> {
+                    if (!activityContext.exportImageFile(activity, File(image))) {
+                        Log.w(TAG, "saveMessageImage: failed to save local image")
+                    }
+                }
+
+                image.startsWith("http") -> {
+                    runCatching {
+                        val url = URL(image)
+                        val connection = url.openConnection() as HttpURLConnection
+                        connection.connect()
+
+                        if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+                            val bitmap = BitmapFactory.decodeStream(connection.inputStream)
+                                ?: error("Failed to decode image")
+                            if (!activityContext.exportImage(activity, bitmap)) {
+                                Log.w(TAG, "saveMessageImage: failed to save remote image")
+                            }
+                            bitmap.recycle()
+                        } else {
+                            Log.e(
+                                TAG,
+                                "saveMessageImage: Failed to download image from ${CredentialRedactor.redactUrl(image)}, " +
+                                    "response code: ${connection.responseCode}"
+                            )
+                        }
+                    }.getOrNull()
+                }
+
+                else -> error("Invalid image format")
+            }
         }
     }
 

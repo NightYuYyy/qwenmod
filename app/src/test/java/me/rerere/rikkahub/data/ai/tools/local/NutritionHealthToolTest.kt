@@ -128,7 +128,8 @@ class NutritionHealthToolTest {
         )
         val csvPath = csvExport["export_path"]!!.jsonPrimitive.content
         val csvContent = csvExport["content"]!!.jsonPrimitive.content
-        assertTrue(csvPath.endsWith("nutrition_health/nutrition_export.csv"))
+        assertTrue(csvPath.endsWith("nutrition_export.csv"))
+        assertEquals("nutrition_health", File(csvPath).parentFile?.name)
         assertEquals(2, csvExport["entry_count"]!!.jsonPrimitive.int)
         assertEquals(csvContent, File(csvPath).readText(Charsets.UTF_8))
         assertTrue(csvContent.contains("全麦吐司 2片, 煎蛋, 无糖豆浆"))
@@ -144,7 +145,8 @@ class NutritionHealthToolTest {
         )
         val mdPath = mdExport["export_path"]!!.jsonPrimitive.content
         val mdContent = mdExport["content"]!!.jsonPrimitive.content
-        assertTrue(mdPath.endsWith("nutrition_health/nutrition_export.md"))
+        assertTrue(mdPath.endsWith("nutrition_export.md"))
+        assertEquals("nutrition_health", File(mdPath).parentFile?.name)
         assertEquals(mdContent, File(mdPath).readText(Charsets.UTF_8))
         assertTrue(mdContent.contains("牛肉面, 凉拌黄瓜"))
 

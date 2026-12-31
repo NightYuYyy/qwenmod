@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -206,6 +209,16 @@ private fun BoxScope.StatusBadge(icon: ImageVector, containerColor: Color, conte
     }
 }
 
+// 悬浮小窗固定为屏幕可用高度约 42%（手机约 336dp，接近参考图），并限制在 300~400dp，
+// 避免只有标题/短回复、无预览或切换状态时窗口被内容压得很小；横屏/小键盘可用区不足时再按可用高度封顶。
+private val FloatingPanelMinHeight = 300.dp
+private val FloatingPanelMaxHeight = 400.dp
+
+internal fun floatingPanelHeightFor(maxHeight: Dp): Dp {
+    val preferred = (maxHeight * 0.42f).coerceIn(FloatingPanelMinHeight, FloatingPanelMaxHeight)
+    return minOf(maxHeight, preferred)
+}
+
 /** 展开后的面板：看进度、审批工具、停止生成和快速回复。[maxHeight] 是窗口能占的高度 */
 @Composable
 fun ChatFloatingPanel(
@@ -220,19 +233,26 @@ fun ChatFloatingPanel(
     onResumeQueue: () -> Unit,
     autoFocusRequestId: Long = 0L,
 ) {
+    val panelHeight = floatingPanelHeightFor(maxHeight)
     // 窗口和屏幕一样宽，大屏上限制宽度并居中
-    Box(modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight), contentAlignment = Alignment.TopCenter) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(panelHeight)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         Surface(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .fillMaxHeight(),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shadowElevation = 8.dp,
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.fillMaxSize().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 PanelHeader(
@@ -241,31 +261,30 @@ fun ChatFloatingPanel(
                     onCollapse = onCollapse,
                     onDismiss = onDismiss,
                 )
-                // 多个审批、横屏或大字体时放不下，中间这段滚动，标题和输入栏始终可见
-                if (state.preview.isNotEmpty() || state.pendingTools.isNotEmpty() || state.queuedCount > 0) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (state.preview.isNotEmpty()) {
-                            MessagePreview(
-                                text = state.preview,
-                                isReasoning = state.previewIsReasoning,
-                                generating = state.generating,
-                            )
-                        }
-                        state.pendingTools.forEach { tool ->
-                            PendingToolCard(
-                                tool = tool,
-                                onApproval = { approved -> onToolApproval(tool.toolCallId, approved) },
-                                onOpenConversation = onOpenConversation,
-                            )
-                        }
-                        if (state.queuedCount > 0) {
-                            QueueRow(count = state.queuedCount, paused = state.queuePaused, onResume = onResumeQueue)
-                        }
+                // 多个审批、横屏或大字体时放不下，中间这段滚动，标题和输入栏始终可见；
+                // 内容再短也占住固定高度，输入栏始终贴底，窗口不会突然缩成一条。
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (state.preview.isNotEmpty()) {
+                        MessagePreview(
+                            text = state.preview,
+                            isReasoning = state.previewIsReasoning,
+                            generating = state.generating,
+                        )
+                    }
+                    state.pendingTools.forEach { tool ->
+                        PendingToolCard(
+                            tool = tool,
+                            onApproval = { approved -> onToolApproval(tool.toolCallId, approved) },
+                            onOpenConversation = onOpenConversation,
+                        )
+                    }
+                    if (state.queuedCount > 0) {
+                        QueueRow(count = state.queuedCount, paused = state.queuePaused, onResume = onResumeQueue)
                     }
                 }
                 ReplyBar(

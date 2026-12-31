@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.service.RuntimeWakeLock
 
 /** 进度条、滑块等节点的取值范围；[type] 是 int / float / percent / unknown */
 data class PhoneRangeInfo(val type: String, val min: Float, val max: Float, val current: Float)
@@ -164,7 +165,7 @@ fun isFloatingChatWindowOn(context: Context, settings: Settings): Boolean =
     settings.displaySetting.enableFloatingChatWindow && android.provider.Settings.canDrawOverlays(context)
 
 // 服务类只在 github 渠道里，这里按名字找
-private const val PHONE_USE_SERVICE_CLASS = "me.rerere.rikkahub.phoneuse.PhoneUseAccessibilityService"
+internal const val PHONE_USE_SERVICE_CLASS = "me.rerere.rikkahub.phoneuse.PhoneUseAccessibilityService"
 
 /**
  * 系统无障碍设置里是否勾选了 Phone Use。勾选了不代表服务在运行：
@@ -180,8 +181,12 @@ fun isPhoneUseCheckedInSystem(context: Context): Boolean {
 }
 
 /** 无障碍服务连接后把自己登记在这里，工具和设置页从这里拿 */
-class PhoneUseManager {
+class PhoneUseManager(
+    private val appContext: Context? = null,
+) {
     companion object {
+        private const val WAKE_REASON = "phone_use"
+
         /** Play 版没有无障碍服务；截图和回车键是 Android 11 才有的接口，更低的版本不提供 */
         val isSupported: Boolean
             get() = !BuildConfig.IS_PLAY_STORE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -216,5 +221,6 @@ class PhoneUseManager {
     private fun updateActing(owner: Any, active: Boolean) {
         if (active) actingOwners.add(owner) else actingOwners.remove(owner)
         _acting.value = actingOwners.isNotEmpty()
+        appContext?.let { RuntimeWakeLock.setActive(it, WAKE_REASON, _acting.value) }
     }
 }

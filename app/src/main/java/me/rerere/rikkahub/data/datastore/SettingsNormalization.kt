@@ -88,6 +88,7 @@ internal fun Settings.withoutInvalidReferences(): Settings {
     val validQuickMessageIds = settings.quickMessages.map { it.id }.toSet()
     val validModelIds by lazy { settings.providers.flatMap { it.models }.mapTo(HashSet()) { it.id } }
     val asrProviders = settings.asrProviders.distinctBy { it.id }
+    val ttsProviders = settings.ttsProviders.distinctBy { it.id }
     return settings.copy(
         // 选中的助手被删除后改选第一个，避免直接读 assistantId 的地方拿到失效的 ID
         assistantId = settings.assistantId
@@ -117,7 +118,10 @@ internal fun Settings.withoutInvalidReferences(): Settings {
                 }.toSet()
             )
         },
-        ttsProviders = settings.ttsProviders.distinctBy { it.id },
+        ttsProviders = ttsProviders,
+        selectedTTSProviderId = settings.selectedTTSProviderId
+            .takeIf { id -> ttsProviders.any { it.id == id } }
+            ?: DEFAULT_SYSTEM_TTS_ID,
         asrProviders = asrProviders,
         selectedASRProviderId = settings.selectedASRProviderId
             ?.takeIf { id -> asrProviders.any { provider -> provider.id == id } }

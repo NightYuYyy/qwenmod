@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import kotlin.uuid.Uuid
 
 /** Owns runtime sessions; loading and message dispatch belong to ChatService, persistence goes through [ConversationStore]. */
@@ -124,6 +125,21 @@ class ConversationSessionManager(
     fun getConversationJobs(): Flow<Map<Uuid, Job?>> = jobs(ConversationSession::generationJob)
 
     fun getFloatingTrackableJobs(): Flow<Map<Uuid, Job>> = jobs(ConversationSession::backgroundTrackableJob)
+
+    /** 正在等待用户审批/回答的会话，即使没有生成任务也要让悬浮球显示出来 */
+    fun getAwaitingApprovalConversations(): Flow<Set<Uuid>> = sessions.flatMapLatest { current ->
+        if (current.isEmpty()) {
+            flowOf(emptySet())
+        } else {
+            combine(current.values.map { session ->
+                session.state.map { conversation ->
+                    session.id.takeIf { conversation.isAwaitingToolApproval }
+                }.distinctUntilChanged()
+            }) { ids ->
+                ids.filterNotNull().toSet()
+            }
+        }
+    }
 
     private fun jobs(slot: (ConversationSession) -> StateFlow<Job?>): Flow<Map<Uuid, Job>> = sessions.flatMapLatest { current ->
         if (current.isEmpty()) {

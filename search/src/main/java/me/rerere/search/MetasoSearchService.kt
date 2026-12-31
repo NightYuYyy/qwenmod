@@ -81,8 +81,8 @@ object MetasoSearchService : SearchService<SearchServiceOptions.MetasoOptions> {
                     val searchResponse = runCatching {
                         json.decodeFromString<MetasoSearchResponse>(bodyRaw)
                     }.onFailure {
-                        RedactedLog.w(TAG, "Failed to decode Metaso response: ${bodyRaw.truncatedForLog()}", it)
-                        error("Failed to decode response: $bodyRaw")
+                        RedactedLog.w(TAG, "Failed to decode Metaso response (${bodyRaw.length} chars): ${it.javaClass.simpleName}")
+                        error("Failed to decode response")
                     }.getOrThrow()
 
                     return@withContext Result.success(
@@ -97,9 +97,8 @@ object MetasoSearchService : SearchService<SearchServiceOptions.MetasoOptions> {
                         )
                     )
                 } else {
-                    val errorBody = response.body?.string()
-                    RedactedLog.w(TAG, "Metaso search failed with code ${response.code}: $errorBody")
-                    error("Search request failed with code ${response.code}: $errorBody")
+                    RedactedLog.w(TAG, "Metaso search failed with code ${response.code}")
+                    error("Search request failed with code ${response.code}")
                 }
             }
         }

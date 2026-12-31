@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.serialization.json.encodeToJsonElement
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
@@ -23,7 +24,7 @@ import kotlin.time.Duration.Companion.seconds
  *
  * A single `/api/events` connection carries several event types, distinguished by the
  * SSE `event:` field, so new event kinds can be added without opening a new connection:
- *  - `settings`                     -> full Settings snapshot
+ *  - `settings`                     -> redacted Settings snapshot (no secrets)
  *  - `conversation_list_invalidate` -> the conversation list for an assistant changed
  *  - `folders`                      -> the folder list for an assistant changed
  *
@@ -41,10 +42,15 @@ fun Route.eventsRoutes(
             period = 15.seconds
         }
 
-        // Full settings snapshot; StateFlow emits the current value immediately on connect.
-        val settingsEvents = settingsStore.settingsFlow.map { settings ->
-            EventPayload(event = "settings", json = JsonInstant.encodeToString(settings))
-        }
+        // Redacted settings snapshot; StateFlow emits the current value immediately on connect.
+        val settingsEvents = settingsStore.settingsFlow
+            .map { settings ->
+                val safeJson = JsonInstant.encodeToJsonElement(settings)
+                    .redactSensitiveSettings()
+                    .toString()
+                EventPayload(event = "settings", json = safeJson)
+            }
+            .distinctUntilChanged()
 
         // Conversation list invalidation, scoped to the currently selected assistant.
         val conversationListEvents = settingsStore.settingsFlow

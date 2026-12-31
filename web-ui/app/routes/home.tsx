@@ -1,1 +1,1 @@
-export { meta, default } from "./conversations";
+export { meta, default } from "~/components/conversations-route";

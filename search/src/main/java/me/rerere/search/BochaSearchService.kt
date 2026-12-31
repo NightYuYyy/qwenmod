@@ -81,8 +81,8 @@ object BochaSearchService : SearchService<SearchServiceOptions.BochaOptions> {
                     val bochaResponse = runCatching {
                         json.decodeFromString<BochaResponse>(bodyRaw)
                     }.onFailure {
-                        RedactedLog.w(TAG, "Failed to decode response: ${bodyRaw.truncatedForLog()}", it)
-                        error("Failed to decode response: $bodyRaw")
+                        RedactedLog.w(TAG, "Failed to decode response (${bodyRaw.length} chars): ${it.javaClass.simpleName}")
+                        error("Failed to decode response")
                     }.getOrThrow()
 
                     if (bochaResponse.code != 200) {
@@ -101,7 +101,7 @@ object BochaSearchService : SearchService<SearchServiceOptions.BochaOptions> {
                         )
                     )
                 } else {
-                    RedactedLog.w(TAG, "response failed #${response.code}: ${response.body.string()}")
+                    RedactedLog.w(TAG, "response failed #${response.code}")
                     error("response failed #${response.code}")
                 }
             }

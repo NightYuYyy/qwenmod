@@ -38,6 +38,7 @@ import me.rerere.workspace.ssh.SshConnectionPool
 import me.rerere.workspace.ssh.SshJumpHostConfig
 import me.rerere.workspace.ssh.SshProbeResult
 import me.rerere.workspace.ssh.SshShell
+import java.net.URI
 import me.rerere.workspace.ssh.SshWorkspaceBackend
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -231,7 +232,7 @@ class WorkspaceRepository(
             }
             throw CancellationException("Rootfs install cancelled").also { it.initCause(e) }
         } catch (e: Throwable) {
-            RedactedLog.e(TAG, "installRootfs failed: workspace=${workspace.id}, root=${workspace.root}, url=$url", e)
+            RedactedLog.e(TAG, "installRootfs failed: workspace=${workspace.id}, root=${workspace.root}, url=${rootfsUrlForLog(url)}", e)
             updateShellState(workspace, WorkspaceShellStatus.BROKEN.name)
             throw e
         }
@@ -604,3 +605,15 @@ class WorkspaceRepository(
         private const val MAX_PREVIEW_BYTES = 512L * 1024
     }
 }
+
+/**
+ * Rootfs 下载地址只保留 scheme/host/port/path 用于排障，去掉 userinfo、query 和 fragment，
+ * 避免自定义 URL 中的签名 token 进入 logcat。
+ */
+internal fun rootfsUrlForLog(url: String): String = runCatching {
+    val uri = URI(url)
+    val scheme = uri.scheme?.takeIf { it.isNotBlank() } ?: return@runCatching "<invalid-url>"
+    val host = uri.host?.takeIf { it.isNotBlank() } ?: return@runCatching "$scheme://<redacted>"
+    val port = if (uri.port >= 0) ":${uri.port}" else ""
+    "$scheme://$host$port${uri.rawPath.orEmpty()}"
+}.getOrDefault("<invalid-url>")

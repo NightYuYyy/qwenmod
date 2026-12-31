@@ -48,8 +48,15 @@ export function useFolders(currentAssistantId: string | null): UseFoldersResult 
   }, []);
 
   // Reset selection and reload folders whenever the assistant changes.
+  // Wait for the assistant setting before requesting: on first paint the settings snapshot
+  // has not arrived yet, and requesting with null causes a duplicate folders call.
   React.useEffect(() => {
     setSelectedFolderId(null);
+    if (!currentAssistantId) {
+      setFolders([]);
+      setLoading(true);
+      return;
+    }
     void refreshFolders();
   }, [currentAssistantId, refreshFolders]);
 

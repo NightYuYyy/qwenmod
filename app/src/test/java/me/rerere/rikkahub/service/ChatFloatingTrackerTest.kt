@@ -80,4 +80,77 @@ class ChatFloatingTrackerTest {
             .reduce(Action.JobsChanged(emptySet())) { true }
         assertNull(state.window)
     }
+
+    @Test
+    fun `live update hides auto bubble while generating then shows done bubble after finish`() {
+        val running = TrackingState()
+            .reduce(Action.JobsChanged(setOf(a)), suppressBubbleWhileGenerating = true)
+            .reduce(Action.LiveUpdateChanged(a), suppressBubbleWhileGenerating = true)
+        assertNull(running.window)
+
+        val finished = running.reduce(
+            Action.JobsChanged(emptySet()),
+            suppressBubbleWhileGenerating = true,
+        )
+        assertEquals(FloatingChatWindow(a, expanded = false), finished.window)
+    }
+
+    @Test
+    fun `bubble stays visible until live update notification is actually posted`() {
+        val running = TrackingState().reduce(
+            Action.JobsChanged(setOf(a)),
+            suppressBubbleWhileGenerating = true,
+        )
+        assertEquals(FloatingChatWindow(a, expanded = false), running.window)
+
+        val liveUpdatePosted = running.reduce(
+            Action.LiveUpdateChanged(a),
+            suppressBubbleWhileGenerating = true,
+        )
+        assertNull(liveUpdatePosted.window)
+    }
+
+    @Test
+    fun `unsupported device keeps bubble visible during generation`() {
+        val running = TrackingState()
+            .reduce(Action.JobsChanged(setOf(a)), suppressBubbleWhileGenerating = false)
+            .reduce(Action.LiveUpdateChanged(a), suppressBubbleWhileGenerating = false)
+        assertEquals(FloatingChatWindow(a, expanded = false), running.window)
+    }
+
+    @Test
+    fun `expanded panel stays visible during generation when live update is active`() {
+        val running = TrackingState()
+            .reduce(Action.JobsChanged(setOf(a)), suppressBubbleWhileGenerating = true)
+            .reduce(Action.LiveUpdateChanged(a), suppressBubbleWhileGenerating = true)
+        val expanded = running.reduce(Action.Expand, suppressBubbleWhileGenerating = true)
+        assertEquals(FloatingChatWindow(a, expanded = true), expanded.window)
+    }
+
+    @Test
+    fun `approval pending before tracking becomes target and shows bubble`() {
+        val state = TrackingState().reduce(
+            Action.JobsChanged(emptySet(), awaitingApproval = setOf(a)),
+            suppressBubbleWhileGenerating = true,
+        )
+        assertEquals(FloatingChatWindow(a, expanded = false), state.window)
+    }
+
+    @Test
+    fun `awaiting approval shows bubble even while job is running and live update is active`() {
+        val state = TrackingState()
+            .reduce(Action.JobsChanged(setOf(a)), suppressBubbleWhileGenerating = true)
+            .reduce(Action.LiveUpdateChanged(a), suppressBubbleWhileGenerating = true)
+            .reduce(
+                Action.JobsChanged(setOf(a), awaitingApproval = setOf(a)),
+                suppressBubbleWhileGenerating = true,
+            )
+        assertEquals(FloatingChatWindow(a, expanded = false), state.window)
+
+        val resumed = state.reduce(
+            Action.JobsChanged(setOf(a), awaitingApproval = emptySet()),
+            suppressBubbleWhileGenerating = true,
+        )
+        assertNull(resumed.window)
+    }
 }

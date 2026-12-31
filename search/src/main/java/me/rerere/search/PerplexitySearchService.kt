@@ -82,7 +82,7 @@ object PerplexitySearchService : SearchService<SearchServiceOptions.PerplexityOp
                 }
             }
 
-            RedactedLog.i(TAG, "search: $body")
+            RedactedLog.i(TAG, "search request: ${body.toString().length} chars")
 
             val request = Request.Builder()
                 .url(PERPLEXITY_ENDPOINT)
@@ -115,7 +115,7 @@ object PerplexitySearchService : SearchService<SearchServiceOptions.PerplexityOp
                         )
                     )
                 } else {
-                    error("response failed #${response.code}: ${response.body?.string()}")
+                    error("response failed #${response.code}")
                 }
             }
         }

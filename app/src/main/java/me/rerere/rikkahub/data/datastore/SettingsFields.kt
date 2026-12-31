@@ -4,6 +4,10 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.tts.provider.TTSProviderSetting
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.reflect.KProperty1
 import kotlin.uuid.Uuid
 
@@ -147,7 +151,20 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
         json(MEDIA_GENERATION_PROVIDERS, Settings::mediaGenerationProviders) { copy(mediaGenerationProviders = it) },
 
         // TTS
-        json(TTS_PROVIDERS, Settings::ttsProviders) { copy(ttsProviders = it) },
+        SettingsField(
+            TTS_PROVIDERS,
+            Settings::ttsProviders,
+            { copy(ttsProviders = it) },
+            encode = { JsonInstant.encodeToString(it) },
+            decode = { raw ->
+                val array = JsonInstant.parseToJsonElement(raw) as? JsonArray
+                val filtered = array?.filterNot {
+                    it is JsonObject && it["type"]?.jsonPrimitive?.content == "sherpa_kokoro"
+                }
+                val json = if (filtered != null) JsonArray(filtered).toString() else raw
+                JsonInstant.decodeFromString<List<TTSProviderSetting>>(json)
+            },
+        ),
         uuid(SELECTED_TTS_PROVIDER, Settings::selectedTTSProviderId) { copy(selectedTTSProviderId = it) },
         plain(DEFAULT_TTS_PLAYBACK_SPEED, Settings::defaultTTSPlaybackSpeed) { copy(defaultTTSPlaybackSpeed = it) },
 

@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.skills
 
 import java.io.File
 import java.nio.file.Files
+import me.rerere.rikkahub.TestPlatformSupport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -98,9 +99,11 @@ class SkillPathsTest {
             File(skillDir, "assets").apply { mkdirs() }.resolve("logo.svg").writeText("<svg/>")
 
             val symlinkPath = skillDir.toPath().resolve("references/evil-link.md")
-            Files.createSymbolicLink(symlinkPath, outsideSecret.toPath())
+            val symlinkCreated = TestPlatformSupport.createSymbolicLinkOrNull(symlinkPath.toFile(), outsideSecret)
 
-            assertNull(SkillPaths.resolveSkillFile(skillDir, "references/evil-link.md"))
+            if (symlinkCreated) {
+                assertNull(SkillPaths.resolveSkillFile(skillDir, "references/evil-link.md"))
+            }
 
             val bundled = SkillPaths.listBundledFiles(skillDir)
             assertEquals(

@@ -7,6 +7,11 @@ sealed class AppEvent {
     data class Speak(val text: String) : AppEvent()
     data object OpenUsageAccessSettings : AppEvent()
 
+    /** 生成刚开始，用于立刻发布初始 Live Update，不必等第一段流式输出。 */
+    data class ChatGenerationStarted(
+        val conversationId: Uuid,
+    ) : AppEvent()
+
     /** 聊天生成过程中的流式更新，由 ChatNotificationManager 消费用于 Live Update 通知。 */
     data class ChatGenerationUpdate(
         val conversationId: Uuid,

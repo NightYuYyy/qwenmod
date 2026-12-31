@@ -26,20 +26,29 @@ class ForegroundNotificationTest {
         val strings = overlayTestStrings("values")
         val channels = ForegroundChannel.entries.map { it.channel(strings) }
         assertEquals(
-            listOf("chat_live_update", "web_server", "media_creation", "memory_dream"),
+            listOf("chat_live_update_v2", "web_server", "media_creation", "memory_dream"),
             channels.map { it.id },
         )
         for (channel in channels) {
             assertFalse(channel.name.isNullOrBlank())
             assertFalse(channel.shouldVibrate())
-            assertEquals(channel.id in setOf("chat_live_update", "media_creation"), channel.canShowBadge())
-            val expected = if (channel.id == "media_creation") {
+            assertEquals(channel.id == "media_creation", channel.canShowBadge())
+            val expected = if (channel.id in setOf("chat_live_update_v2", "media_creation")) {
                 NotificationManagerCompat.IMPORTANCE_DEFAULT
             } else {
                 NotificationManagerCompat.IMPORTANCE_LOW
             }
             assertEquals(expected, channel.importance)
         }
+        // ColorOS 16 流体云需要默认重要度，渠道必须静音避免提示音。
+        assertEquals(null, channels.first().sound)
+    }
+
+    @Test
+    fun legacyLowImportanceLiveUpdateChannelIsRemoved() {
+        val app = sources.resolve("RikkaHubApp.kt").readText()
+        assertTrue("LEGACY_CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID" in app)
+        assertTrue("deleteNotificationChannel(" in app)
     }
 
     @Test

@@ -79,6 +79,7 @@ import me.rerere.rikkahub.ui.components.ui.permission.PermissionNotification
 import me.rerere.rikkahub.ui.components.ui.permission.rememberPermissionState
 import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.rikkahub.utils.NotificationUtil
 import me.rerere.rikkahub.utils.plus
 import me.rerere.rikkahub.utils.toLocalDateTime
 import org.koin.androidx.compose.koinViewModel
@@ -131,6 +132,9 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
     val context = LocalContext.current
     var canDrawOverlays by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var ignoringBatteryOptimizations by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    var canPostPromotedNotifications by remember {
+        mutableStateOf(NotificationUtil.canPostPromotedNotifications(context))
+    }
     var companionConfig by remember { mutableStateOf(CompanionDanmakuConfig.load(context)) }
     var screenPeekHidden by remember { mutableStateOf(ScreenPeekNotifier.isQuickEntryHidden(context)) }
 
@@ -156,6 +160,7 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
     LifecycleResumeEffect(Unit) {
         canDrawOverlays = Settings.canDrawOverlays(context)
         ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(context)
+        canPostPromotedNotifications = NotificationUtil.canPostPromotedNotifications(context)
         wakeShizukuReady = isShizukuWakeReady()
         wakeAccessibilityOn = isWakeAccessibilityFallbackEnabled(context)
         wakeAssistantRole = assistantRoleState(context)
@@ -169,6 +174,16 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
         context.startActivity(
             Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
         )
+    }
+
+    fun requestLiveUpdatePermission() {
+        if (!NotificationUtil.openLiveUpdateSettings(context)) {
+            Toast.makeText(
+                context,
+                R.string.setting_display_page_live_update_notification_permission_desc,
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
     }
 
     Scaffold(
@@ -244,6 +259,24 @@ fun SettingPreferencesNotificationPage(vm: SettingVM = koinViewModel()) {
                             supportingContent = { Text(stringResource(R.string.setting_display_page_live_update_notification_desc)) },
                             headlineContent = { Text(stringResource(R.string.setting_display_page_live_update_notification)) },
                         )
+                        if (
+                            displaySetting.enableLiveUpdateNotification &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                            !canPostPromotedNotifications
+                        ) {
+                            item(
+                                onClick = ::requestLiveUpdatePermission,
+                                headlineContent = {
+                                    Text(stringResource(R.string.setting_display_page_live_update_notification_permission))
+                                },
+                                supportingContent = {
+                                    Text(stringResource(R.string.setting_display_page_live_update_notification_permission_desc))
+                                },
+                                trailingContent = {
+                                    Icon(HugeIcons.ArrowRight01, contentDescription = null)
+                                },
+                            )
+                        }
                     }
                     switchItem(
                         checked = displaySetting.enableFloatingChatWindow,

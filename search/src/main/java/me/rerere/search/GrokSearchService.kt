@@ -91,7 +91,7 @@ object GrokSearchService : SearchService<SearchServiceOptions.GrokOptions> {
                 put("store", JsonPrimitive(false))
             }
 
-            RedactedLog.i(TAG, "search: $query")
+            RedactedLog.i(TAG, "search submitted: ${query.length} chars")
 
             val request = Request.Builder()
                 .url(serviceOptions.customUrl)
@@ -134,7 +134,7 @@ object GrokSearchService : SearchService<SearchServiceOptions.GrokOptions> {
                         )
                     )
                 } else {
-                    error("response failed #${response.code}: ${response.body?.string()}")
+                    error("response failed #${response.code}")
                 }
             }
         }

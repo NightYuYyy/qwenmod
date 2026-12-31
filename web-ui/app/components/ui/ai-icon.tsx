@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import { cn } from "~/lib/utils";
+import { fetchWebAuthBlob } from "~/services/api";
 
 export interface AIIconProps {
   name: string;
@@ -19,6 +20,23 @@ function toFallbackText(name: string): string {
   return trimmed.slice(0, 1).toUpperCase();
 }
 
+// Icons are protected by Web auth; fetch with the Authorization header and reuse blob URLs.
+const iconUrlCache = new Map<string, Promise<string>>();
+
+function loadIconUrl(name: string): Promise<string> {
+  const cached = iconUrlCache.get(name);
+  if (cached) return cached;
+
+  const pending = fetchWebAuthBlob(`ai-icon?name=${encodeURIComponent(name)}`)
+    .then((blob) => URL.createObjectURL(blob))
+    .catch((error) => {
+      iconUrlCache.delete(name);
+      throw error;
+    });
+  iconUrlCache.set(name, pending);
+  return pending;
+}
+
 export function AIIcon({
   name,
   size = 24,
@@ -28,15 +46,26 @@ export function AIIcon({
 }: AIIconProps) {
   const normalizedName = name.trim() || "auto";
   const fallbackText = toFallbackText(normalizedName);
-  const src = React.useMemo(
-    () => `/api/ai-icon?name=${encodeURIComponent(normalizedName)}`,
-    [normalizedName],
-  );
+  const [src, setSrc] = React.useState<string | null>(null);
   const [loadFailed, setLoadFailed] = React.useState(false);
 
   React.useEffect(() => {
+    let active = true;
+    setSrc(null);
     setLoadFailed(false);
-  }, [src]);
+
+    loadIconUrl(normalizedName)
+      .then((url) => {
+        if (active) setSrc(url);
+      })
+      .catch(() => {
+        if (active) setLoadFailed(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [normalizedName]);
 
   return (
     <span
@@ -51,7 +80,7 @@ export function AIIcon({
     >
       {loadFailed ? (
         <span className="text-[10px] font-medium text-muted-foreground">{fallbackText}</span>
-      ) : (
+      ) : src ? (
         <img
           src={src}
           alt={normalizedName}
@@ -62,6 +91,8 @@ export function AIIcon({
             setLoadFailed(true);
           }}
         />
+      ) : (
+        <span className="h-[72%] w-[72%] animate-pulse rounded-full bg-muted" />
       )}
     </span>
   );
