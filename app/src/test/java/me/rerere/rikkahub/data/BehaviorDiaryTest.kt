@@ -46,7 +46,7 @@ class BehaviorDiaryTest {
             emptyList()
         )
         assertTrue(!summary.hasData)
-        assertTrue(buildBehaviorDiaryPrompt(summary).contains("没有可用的手机使用数据"))
+        assertTrue(buildBehaviorDiaryPrompt(summary).contains("No phone usage data is available today"))
 
         val permission = summary.copy(status = BehaviorDiarySummary.STATUS_NO_PERMISSION)
         assertTrue(buildBehaviorDiaryPrompt(permission).contains("Usage access"))
@@ -179,8 +179,8 @@ class BehaviorDiaryTest {
             )
         )
         assertTrue(prompt.contains("Example"))
-        assertTrue(prompt.contains("亮屏次数：4"))
-        assertTrue(prompt.contains("2-4 句极简"))
-        assertTrue(prompt.contains("不要编造缺失数据"))
+        assertTrue(prompt.contains("Screen-on count: 4"))
+        assertTrue(prompt.contains("2-4 sentences"))
+        assertTrue(prompt.contains("Do not invent missing data"))
     }
 }

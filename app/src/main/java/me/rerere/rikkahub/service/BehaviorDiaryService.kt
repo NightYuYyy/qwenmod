@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.BehaviorDiaryCalculator
 import me.rerere.rikkahub.data.BehaviorDiaryEvent
 import me.rerere.rikkahub.data.BehaviorDiaryPrefs
@@ -181,8 +182,8 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
             conversationId = target,
             key = "behavior-diary-$date",
             notice = UIMessagePart.Notice(
-                title = "每日行为日记",
-                text = buildBehaviorDiaryPrompt(summary),
+                title = context.getString(R.string.behavior_diary_notice_title),
+                text = buildBehaviorDiaryPrompt(context, summary),
                 metadata = buildJsonObject {
                     put("behavior_diary", true)
                     put("date", date)
@@ -249,37 +250,117 @@ class BehaviorDiaryTimeReceiver : BroadcastReceiver() {
     }
 }
 
-internal fun buildBehaviorDiaryPrompt(summary: BehaviorDiarySummary): String = buildString {
-    appendLine("这是今天的本地手机使用摘要，请用你平时的人格写成 2-4 句极简的行为日记。")
-    appendLine("只使用下面明确提供的数据，不要编造缺失数据，不要复述原始 JSON，也不要说教。")
+private data class BehaviorDiaryPromptStrings(
+    val intro: String,
+    val rules: String,
+    val noPermission: String,
+    val noData: String,
+    val totalForeground: String,
+    val topApps: String,
+    val screenStats: String,
+    val firstActivity: String,
+    val lastActivity: String,
+    val closing: String,
+    val durationMinutes: String,
+    val durationHours: String,
+    val topApp: String,
+    val topAppsSeparator: String,
+)
+
+private fun behaviorDiaryPromptStrings(context: Context): BehaviorDiaryPromptStrings =
+    BehaviorDiaryPromptStrings(
+        intro = context.getString(R.string.behavior_diary_prompt_intro),
+        rules = context.getString(R.string.behavior_diary_prompt_rules),
+        noPermission = context.getString(R.string.behavior_diary_prompt_no_permission),
+        noData = context.getString(R.string.behavior_diary_prompt_no_data),
+        totalForeground = context.getString(R.string.behavior_diary_prompt_total_foreground),
+        topApps = context.getString(R.string.behavior_diary_prompt_top_apps),
+        screenStats = context.getString(R.string.behavior_diary_prompt_screen_stats),
+        firstActivity = context.getString(R.string.behavior_diary_prompt_first_activity),
+        lastActivity = context.getString(R.string.behavior_diary_prompt_last_activity),
+        closing = context.getString(R.string.behavior_diary_prompt_closing),
+        durationMinutes = context.getString(R.string.behavior_diary_prompt_duration_minutes),
+        durationHours = context.getString(R.string.behavior_diary_prompt_duration_hours),
+        topApp = context.getString(R.string.behavior_diary_prompt_top_app),
+        topAppsSeparator = context.getString(R.string.behavior_diary_prompt_top_apps_separator),
+    )
+
+private fun defaultBehaviorDiaryPromptStrings(): BehaviorDiaryPromptStrings =
+    BehaviorDiaryPromptStrings(
+        intro = "This is today's local phone usage summary. Using your usual persona, write a very short behavior diary entry in 2-4 sentences.",
+        rules = "Use only the data explicitly provided below. Do not invent missing data, repeat the original JSON, or preach.",
+        noPermission = "No Usage access data is available today. Briefly explain that the user needs to grant Usage access in system settings. Do not pretend there are statistics.",
+        noData = "No phone usage data is available today. Briefly say that there are no available records today, without guessing why.",
+        totalForeground = "Total foreground time: %1$s.",
+        topApps = "Most-used apps: %1$s.",
+        screenStats = "Screen-on count: %1$d, unlock count: %2$d.",
+        firstActivity = "First activity: %1$s.",
+        lastActivity = "Last activity: %1$s.",
+        closing = "Add one light, brief expression of care or comment, keeping it natural and concise.",
+        durationMinutes = "%1$d minutes",
+        durationHours = "%1$d hours %2$d minutes",
+        topApp = "%1$s %2$s",
+        topAppsSeparator = ", ",
+    )
+
+internal fun buildBehaviorDiaryPrompt(
+    context: Context,
+    summary: BehaviorDiarySummary,
+): String = buildBehaviorDiaryPrompt(summary, behaviorDiaryPromptStrings(context))
+
+internal fun buildBehaviorDiaryPrompt(summary: BehaviorDiarySummary): String =
+    buildBehaviorDiaryPrompt(summary, defaultBehaviorDiaryPromptStrings())
+
+private fun buildBehaviorDiaryPrompt(
+    summary: BehaviorDiarySummary,
+    strings: BehaviorDiaryPromptStrings,
+): String = buildString {
+    appendLine(strings.intro)
+    appendLine(strings.rules)
     if (summary.status == BehaviorDiarySummary.STATUS_NO_PERMISSION) {
-        appendLine("今天没有可用的 Usage access 数据。请简短说明需要用户在系统设置里授予“使用情况访问权限”，不要假装有统计结果。")
+        appendLine(strings.noPermission)
         return@buildString
     }
     if (!summary.hasData) {
-        appendLine("今天没有可用的手机使用数据。请简短说明今天没有可用记录，不要猜测原因。")
+        appendLine(strings.noData)
         return@buildString
     }
-    appendLine("总前台使用时长：${formatDuration(summary.totalForegroundMs)}。")
+    appendLine(formatPrompt(strings.totalForeground, formatDuration(summary.totalForegroundMs, strings)))
     if (summary.topApps.isNotEmpty()) {
-        appendLine("最常用应用：${summary.topApps.joinToString("、") { "${it.appName} ${formatDuration(it.foregroundMs)}" }}。")
+        val topApps = summary.topApps.joinToString(strings.topAppsSeparator) {
+            formatPrompt(strings.topApp, it.appName, formatDuration(it.foregroundMs, strings))
+        }
+        appendLine(formatPrompt(strings.topApps, topApps))
     }
-    appendLine("亮屏次数：${summary.screenInteractiveCount}，解锁次数：${summary.unlockCount}。")
+    appendLine(formatPrompt(strings.screenStats, summary.screenInteractiveCount, summary.unlockCount))
     val formatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
     summary.firstActivityAt?.let {
-        appendLine("首次活跃：${java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter)}。")
+        appendLine(
+            formatPrompt(
+                strings.firstActivity,
+                java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter),
+            )
+        )
     }
     summary.lastActivityAt?.let {
-        appendLine("最后活跃：${java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter)}。")
+        appendLine(
+            formatPrompt(
+                strings.lastActivity,
+                java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(formatter),
+            )
+        )
     }
-    append("最后加一句轻量的关心或评论，保持自然简短。")
+    append(strings.closing)
 }
 
-private fun formatDuration(milliseconds: Long): String {
+private fun formatDuration(milliseconds: Long, strings: BehaviorDiaryPromptStrings): String {
     val minutes = (milliseconds / 60_000L).coerceAtLeast(0L)
     return if (minutes < 60) {
-        "${minutes}分钟"
+        formatPrompt(strings.durationMinutes, minutes)
     } else {
-        "${minutes / 60}小时${minutes % 60}分钟"
+        formatPrompt(strings.durationHours, minutes / 60, minutes % 60)
     }
 }
+
+private fun formatPrompt(template: String, vararg args: Any): String =
+    String.format(Locale.getDefault(), template, *args)
