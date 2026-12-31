@@ -281,10 +281,11 @@ class ChatNotificationManager(
         val contentPreview = event.contentPreview ?: return
         if (isForeground.value) return
         if (!settingsStore.settingsFlow.value.displaySetting.enableNotificationOnMessageGeneration) return
-        val snapshot = overlayCoordinator.notificationPresence.value
-        val presence = snapshot.toPolicyPresence()
-        val sameConversation = presence.conversationId == event.conversationId
-        val silence = if (overlayCoordinator.isCurrentPresence(snapshot)) {
+        val observedRevision = overlayCoordinator.notificationPresence.value.revision
+        val snapshot = overlayCoordinator.currentPresenceFor(event.conversationId, observedRevision)
+        val presence = snapshot?.toPolicyPresence() ?: NotificationPresence()
+        val sameConversation = snapshot?.conversationId == event.conversationId
+        val silence = if (snapshot != null) {
             NotificationSilencePolicy(
                 kind = NotificationKind.COMPLETION,
                 presence = presence,
@@ -294,8 +295,17 @@ class ChatNotificationManager(
         } else {
             NotificationSilence.NORMAL
         }
-        notifications.postCompleted(event.conversationId, silent = silence == NotificationSilence.SILENT) {
-            sendGenerationDoneNotification(event.conversationId, event.senderName, contentPreview, silence)
+        // Re-check the exact revision immediately before posting. If the overlay switched chats
+        // while this event was being handled, a quiet decision is no longer safe.
+        val currentSilence = if (silence == NotificationSilence.SILENT &&
+            overlayCoordinator.currentPresenceFor(event.conversationId, observedRevision) == null
+        ) {
+            NotificationSilence.NORMAL
+        } else {
+            silence
+        }
+        notifications.postCompleted(event.conversationId, silent = currentSilence == NotificationSilence.SILENT) {
+            sendGenerationDoneNotification(event.conversationId, event.senderName, contentPreview, currentSilence)
         }
     }
 

@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.service
 
-import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +25,10 @@ data class VoiceCoordinatorState(
 
 /** Only the current native wake may publish a conversation or a change of tier. */
 class AssistantOverlayCoordinator(
-    private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
+    // System.nanoTime is monotonic on Android and is also available to JVM unit tests. Keeping the
+    // clock injectable lets tests make revision/timestamp ordering deterministic without mocking
+    // an Android framework class.
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val _state = MutableStateFlow(VoiceCoordinatorState())
     val state: StateFlow<VoiceCoordinatorState> = _state.asStateFlow()
@@ -41,9 +43,7 @@ class AssistantOverlayCoordinator(
             conversationId = conversationId,
             visible = !minimized,
             attached = conversationId != null,
-            // A visible overlay is itself a verified user-facing route. The value can be revoked
-            // by a playback/permission owner through onVoiceSessionAudibilityChanged.
-            systemAudible = conversationId != null,
+            systemAudible = false,
         )
     }
 
@@ -59,7 +59,7 @@ class AssistantOverlayCoordinator(
             conversationId = conversationId,
             visible = !session.minimized,
             attached = true,
-            systemAudible = true,
+            systemAudible = false,
         )
     }
 
@@ -106,7 +106,28 @@ class AssistantOverlayCoordinator(
         val current = _notificationPresence.value
         return current.revision == snapshot.revision &&
             current.conversationId == snapshot.conversationId &&
+            current.timestampMillis == snapshot.timestampMillis &&
+            current.visible == snapshot.visible &&
+            current.attached == snapshot.attached &&
+            current.systemAudible == snapshot.systemAudible &&
             current.reachable == snapshot.reachable
+    }
+
+    /**
+     * Read a presence snapshot only if it is still the current snapshot for [conversationId].
+     * [expectedRevision] is the revision observed by the notification consumer before it did any
+     * work. A new overlay or conversation invalidates that observation and falls back to loud.
+     */
+    fun currentPresenceFor(
+        conversationId: Uuid,
+        expectedRevision: Long? = null,
+    ): NotificationPresenceSnapshot? {
+        val snapshot = _notificationPresence.value
+        val activeConversation = _state.value.activeSession?.conversationId
+        if (activeConversation != conversationId || snapshot.conversationId != conversationId) return null
+        if (expectedRevision != null && snapshot.revision != expectedRevision) return null
+        if (!snapshot.reachable || !isCurrentPresence(snapshot)) return null
+        return snapshot
     }
 
     private fun publishPresence(

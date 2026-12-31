@@ -36,6 +36,8 @@ internal data class NotificationPresence(
     val revision: Long = 0L,
     val timestampMillis: Long = 0L,
     val reachable: Boolean = false,
+    /** A verified visible/attached overlay is a visual route even when no audio is playing. */
+    val visual: Boolean = false,
 )
 
 /**
@@ -51,17 +53,32 @@ internal data class NotificationPresenceSnapshot(
     val systemAudible: Boolean = false,
 ) {
     val reachable: Boolean get() = visible && attached && conversationId != null
+    val visual: Boolean get() = reachable
 
     fun toPolicyPresence(): NotificationPresence = NotificationPresence(
         conversationId = conversationId,
         revision = revision,
         timestampMillis = timestampMillis,
         reachable = reachable,
+        visual = visual,
     )
 
     companion object {
         val Empty = NotificationPresenceSnapshot()
     }
+}
+
+/** Inputs used to prove that TTS is currently audible to the system. Defaults are conservative. */
+internal data class NotificationAudioState(
+    val speaking: Boolean = false,
+    val playbackPlaying: Boolean = false,
+    val volume: Int = 0,
+    val muted: Boolean = true,
+    val audioFocusGranted: Boolean = false,
+    val ttsError: Boolean = true,
+) {
+    val systemAudible: Boolean
+        get() = speaking && playbackPlaying && volume > 0 && !muted && audioFocusGranted && !ttsError
 }
 
 /**
@@ -76,7 +93,7 @@ internal fun NotificationSilencePolicy(
     sameConversation: Boolean,
 ): NotificationSilence = when {
     kind != NotificationKind.COMPLETION -> NotificationSilence.LOUD
-    presence.reachable && systemAudible && sameConversation -> NotificationSilence.SILENT
+    presence.reachable && sameConversation && (presence.visual || systemAudible) -> NotificationSilence.SILENT
     else -> NotificationSilence.NORMAL
 }
 

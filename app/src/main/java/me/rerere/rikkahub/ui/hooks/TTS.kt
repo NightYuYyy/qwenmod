@@ -1,6 +1,9 @@
 package me.rerere.rikkahub.ui.hooks
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.Composable
@@ -13,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import me.rerere.tts.model.PlaybackState
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -89,6 +94,9 @@ interface CustomTtsState {
     /** Unified playback state (status, position, duration, speed, etc.) */
     val playbackState: StateFlow<PlaybackState>
 
+    /** Whether this TTS instance currently owns system audio focus. */
+    val audioFocusGranted: StateFlow<Boolean>
+
     /**
      * Speaks the given text using the selected TTS provider.
      * Long texts will be automatically chunked and queued.
@@ -130,6 +138,40 @@ private class CustomTtsStateImpl(
 
     private val scope = CoroutineScope(Dispatchers.Main)
     private var currentJob: Job? = null
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val _audioFocusGranted = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        .setAcceptsDelayedFocusGain(false)
+        .setOnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_GAIN -> _audioFocusGranted.value = true
+                AudioManager.AUDIOFOCUS_LOSS,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+                -> _audioFocusGranted.value = false
+            }
+        }
+        .build()
+
+    init {
+        scope.launch {
+            controller.isSpeaking.distinctUntilChanged().collect { speaking ->
+                if (speaking) {
+                    _audioFocusGranted.value =
+                        audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                } else {
+                    audioManager.abandonAudioFocusRequest(audioFocusRequest)
+                    _audioFocusGranted.value = false
+                }
+            }
+        }
+    }
 
     override val isAvailable: StateFlow<Boolean> get() = controller.isAvailable
     override val isSpeaking: StateFlow<Boolean> get() = controller.isSpeaking
@@ -137,6 +179,7 @@ private class CustomTtsStateImpl(
     override val currentChunk: StateFlow<Int> get() = controller.currentChunk
     override val totalChunks: StateFlow<Int> get() = controller.totalChunks
     override val playbackState: StateFlow<PlaybackState> get() = controller.playbackState
+    override val audioFocusGranted: StateFlow<Boolean> get() = _audioFocusGranted
 
     fun updateProvider(provider: TTSProviderSetting?) {
         controller.setProvider(provider)
@@ -175,6 +218,8 @@ private class CustomTtsStateImpl(
 
     override fun cleanup() {
         controller.dispose()
+        audioManager.abandonAudioFocusRequest(audioFocusRequest)
+        _audioFocusGranted.value = false
         currentJob = null
     }
 }

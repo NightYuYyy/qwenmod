@@ -2,6 +2,7 @@ package me.rerere.rikkahub.service
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -35,6 +36,47 @@ class NotificationSilencePolicyTest {
             NotificationSilence.NORMAL,
             NotificationSilencePolicy(NotificationKind.COMPLETION, reachable, false, sameConversation = true),
         )
+    }
+
+    @Test
+    fun visualReachabilityCanSilenceWithoutAudioButUncertainAudioStaysNormal() {
+        assertEquals(
+            NotificationSilence.SILENT,
+            NotificationSilencePolicy(
+                NotificationKind.COMPLETION,
+                reachable.copy(visual = true),
+                systemAudible = false,
+                sameConversation = true,
+            ),
+        )
+        assertEquals(
+            NotificationSilence.NORMAL,
+            NotificationSilencePolicy(
+                NotificationKind.COMPLETION,
+                reachable,
+                systemAudible = false,
+                sameConversation = true,
+            ),
+        )
+    }
+
+    @Test
+    fun mutedZeroVolumeAndTtsErrorsAreNotSystemAudible() {
+        val base = NotificationAudioState(
+            speaking = true,
+            playbackPlaying = true,
+            volume = 5,
+            muted = false,
+            audioFocusGranted = true,
+            ttsError = false,
+        )
+        assertTrue(base.systemAudible)
+        assertFalse(base.copy(volume = 0).systemAudible)
+        assertFalse(base.copy(muted = true).systemAudible)
+        assertFalse(base.copy(ttsError = true).systemAudible)
+        assertFalse(base.copy(audioFocusGranted = false).systemAudible)
+        assertFalse(base.copy(speaking = false).systemAudible)
+        assertFalse(base.copy(playbackPlaying = false).systemAudible)
     }
 
     @Test
@@ -98,11 +140,17 @@ class NotificationSilencePolicyTest {
         coordinator.onVoiceSessionShown(token)
         coordinator.onVoiceSessionConversationBound(token, conversation)
         val old = coordinator.notificationPresence.value
+        assertFalse(old.systemAudible)
+        coordinator.onVoiceSessionAudibilityChanged(token, true)
+        assertTrue(coordinator.notificationPresence.value.systemAudible)
         coordinator.onVoiceSessionConversationBound(token, otherConversation)
         val current = coordinator.notificationPresence.value
 
         assertFalse(coordinator.isCurrentPresence(old))
         assertTrue(coordinator.isCurrentPresence(current))
+        assertNull(coordinator.currentPresenceFor(conversation, old.revision))
+        assertNull(coordinator.currentPresenceFor(otherConversation, old.revision))
+        assertEquals(current, coordinator.currentPresenceFor(otherConversation, current.revision))
         assertTrue(current.revision > old.revision)
         assertTrue(current.timestampMillis >= old.timestampMillis)
 

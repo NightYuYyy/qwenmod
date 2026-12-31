@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.ui.assistant
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
@@ -63,6 +65,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessagePart
@@ -82,9 +85,11 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.assistant.AssistantStageLatencyLogger
 import me.rerere.rikkahub.assistant.AssistantVoicePhase
 import me.rerere.rikkahub.assistant.ScreenCaptureStatus
+import me.rerere.rikkahub.service.NotificationAudioState
 import me.rerere.rikkahub.ui.assistant.AssistantAttachmentBridge.Mode
 import me.rerere.rikkahub.ui.components.richtext.MaterialMarkdown
 import me.rerere.rikkahub.ui.hooks.rememberCustomTtsState
+import me.rerere.tts.model.PlaybackStatus
 
 private val AnchorSaver = listSaver<AssistantAnchor, Any>(
     save = { listOf(it.horizontal.name, it.verticalBottomFraction, it.releasedTop, it.displayHeight) },
@@ -141,13 +146,36 @@ internal fun GeminiAssistantOverlay(
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
+    val context = LocalContext.current
     val tts = rememberCustomTtsState()
     val speaking by tts.isSpeaking.collectAsStateWithLifecycle()
     val ttsError by tts.error.collectAsStateWithLifecycle()
-    LaunchedEffect(ttsError) {
-        // A visible overlay remains a reachable visual route. Only a verified playback failure
-        // revokes the audibility bit used by the notification policy.
-        onSystemAudibleChanged(ttsError == null)
+    val playbackState by tts.playbackState.collectAsStateWithLifecycle()
+    val audioFocusGranted by tts.audioFocusGranted.collectAsStateWithLifecycle()
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    fun readAudioState(): NotificationAudioState {
+        val manager = audioManager
+        val volume = runCatching { manager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0 }.getOrDefault(0)
+        val muted = runCatching { manager?.isStreamMute(AudioManager.STREAM_MUSIC) ?: true }.getOrDefault(true)
+        return NotificationAudioState(
+            speaking = speaking,
+            playbackPlaying = playbackState.status == PlaybackStatus.Playing,
+            volume = volume,
+            muted = muted,
+            audioFocusGranted = audioFocusGranted,
+            ttsError = ttsError != null || playbackState.status == PlaybackStatus.Error,
+        )
+    }
+    LaunchedEffect(speaking, playbackState.status, audioFocusGranted, ttsError) {
+        do {
+            // Poll while speaking so a volume/mute change revokes silence without waiting for a
+            // later Compose state update. Every unknown or failed signal stays loud.
+            onSystemAudibleChanged(readAudioState().systemAudible)
+            if (!speaking) break
+            delay(250L)
+        } while (isActive)
     }
     val view = LocalView.current
     val keepScreenOn = state.keepScreenOn(readingAloud = speaking)
