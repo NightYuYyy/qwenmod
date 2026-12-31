@@ -107,6 +107,7 @@ import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceTerminalPage
 import me.rerere.workspace.WorkspaceStorageArea
 import me.rerere.rikkahub.ui.pages.favorite.FavoritePage
 import me.rerere.rikkahub.ui.pages.history.HistoryPage
+import me.rerere.rikkahub.ui.pages.imggen.ImageGalleryPage
 import me.rerere.rikkahub.ui.pages.imggen.ImageGenPage
 import me.rerere.rikkahub.ui.pages.log.LogPage
 import me.rerere.rikkahub.ui.pages.mediacreation.MediaCreationPage
@@ -157,6 +158,7 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "RouteActivity"
 private const val ACTION_TRANSLATE = "me.rerere.rikkahub.action.TRANSLATE"
+const val ACTION_TRANSLATE_TEXT = "me.rerere.rikkahub.action.TRANSLATE_TEXT"
 const val ACTION_OPEN_WEB_SERVER = "me.rerere.rikkahub.action.OPEN_WEB_SERVER"
 private const val ACTION_MEDIA_CREATION = "me.rerere.rikkahub.action.MEDIA_CREATION"
 private const val EXTRA_CONVERSATION_ID = "conversationId"
@@ -267,7 +269,11 @@ class RouteActivity : ComponentActivity() {
             return
         }
         val destination = when (intent.action) {
-            ACTION_TRANSLATE -> Screen.Translator
+            ACTION_TRANSLATE -> Screen.Translator()
+            ACTION_TRANSLATE_TEXT -> Screen.Translator(
+                initialText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty(),
+                translateRequestId = System.currentTimeMillis(),
+            )
             ACTION_OPEN_WEB_SERVER -> Screen.SettingWeb
             ACTION_MEDIA_CREATION -> {
                 openNewMediaCreation(backStack)
@@ -540,8 +546,11 @@ class RouteActivity : ComponentActivity() {
                                 AssistantExtensionsPage(key.id)
                             }
 
-                            entry<Screen.Translator> {
-                                TranslatorPage()
+                            entry<Screen.Translator> { key ->
+                                TranslatorPage(
+                                    initialText = key.initialText,
+                                    translateRequestId = key.translateRequestId,
+                                )
                             }
 
                             entry<Screen.Setting> {
@@ -554,6 +563,10 @@ class RouteActivity : ComponentActivity() {
 
                             entry<Screen.ImageGen> {
                                 ImageGenPage()
+                            }
+
+                            entry<Screen.ImageGallery> {
+                                ImageGalleryPage()
                             }
 
                             entry<Screen.MediaCreationSessions> {
@@ -846,7 +859,10 @@ sealed interface Screen : NavKey {
     data class AssistantInjections(val id: String) : Screen
 
     @Serializable
-    data object Translator : Screen
+    data class Translator(
+        val initialText: String? = null,
+        val translateRequestId: Long = 0L,
+    ) : Screen
 
     @Serializable
     data object Setting : Screen
@@ -856,6 +872,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object ImageGen : Screen
+
+    @Serializable
+    data object ImageGallery : Screen
 
     @Serializable
     data object MediaCreationSessions : Screen

@@ -92,7 +92,11 @@ import org.koin.androidx.compose.koinViewModel
 import java.util.Locale
 
 @Composable
-fun TranslatorPage(vm: TranslatorVM = koinViewModel()) {
+fun TranslatorPage(
+    vm: TranslatorVM = koinViewModel(),
+    initialText: String? = null,
+    translateRequestId: Long = 0L,
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val inputText by vm.inputText.collectAsStateWithLifecycle()
     val translatedText by vm.translatedText.collectAsStateWithLifecycle()
@@ -113,6 +117,13 @@ fun TranslatorPage(vm: TranslatorVM = koinViewModel()) {
     LaunchedEffect(Unit) {
         vm.errorFlow.collect { error ->
             toaster.show(error.message ?: errorText, type = ToastType.Error)
+        }
+    }
+
+    // 从划词菜单「大小姐翻译」进入时带入选中文字并自动翻译
+    LaunchedEffect(initialText, translateRequestId) {
+        if (translateRequestId > 0L && !initialText.isNullOrBlank()) {
+            vm.translateExternalText(initialText)
         }
     }
 

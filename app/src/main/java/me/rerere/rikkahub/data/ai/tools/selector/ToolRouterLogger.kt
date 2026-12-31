@@ -147,6 +147,21 @@ class ToolRouterLogger(
     fun listEventVersions(): List<ToolRouterExport.EventVersionInfo> =
         ToolRouterExport.scan(eventsFiles).versions
 
+    /** 删除全部工具路由事件日志（含轮转文件），返回是否删除成功。 */
+    @Synchronized
+    fun clearLogs(): Boolean = runCatching {
+        eventsFiles.forEach { file ->
+            if (file.exists() && !file.delete()) {
+                // 删除失败时直接抛出让界面能提示，不能假装清理成功
+                error("无法删除 ${file.name}")
+            }
+        }
+        eventsFiles.none { it.exists() }
+    }.getOrElse { error ->
+        Log.w(TAG, "clear tool_router logs failed", error)
+        false
+    }
+
     fun exportEvents(
         outputDir: File,
         selectedVersions: Set<String>? = null,

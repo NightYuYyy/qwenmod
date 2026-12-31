@@ -8,6 +8,8 @@
   <string name="about_page_website">Website</string>
   <string name="add">Add</string>
   <string name="app_name">千问大小姐</string>
+  <string name="process_text_ask_label">问问大小姐</string>
+  <string name="process_text_translate_label">大小姐翻译</string>
   <string name="asr_button_content_description">Speech Recognition</string>
   <string name="asr_button_stop">Stop</string>
   <string name="assistant_detail_basic_desc">Configure name, avatar, model, and parameters</string>

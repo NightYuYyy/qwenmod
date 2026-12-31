@@ -537,6 +537,31 @@ private fun ReferenceImagesRow(
     }
 }
 
+/** 旧版图片生成记录图库，入口并入「媒体创作」列表页，不再单独占抽屉菜单。 */
+@Composable
+fun ImageGalleryPage(
+    modifier: Modifier = Modifier,
+    vm: ImgGenVM = koinViewModel()
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.imggen_page_gallery)) },
+                navigationIcon = { BackButton() },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+        ) {
+            ImageGalleryScreen(vm = vm, isActive = true)
+        }
+    }
+}
+
 @Composable
 private fun ImageGalleryScreen(
     vm: ImgGenVM,

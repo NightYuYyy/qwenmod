@@ -93,6 +93,37 @@
       android:exported="false"
       android:label="@string/title_activity_safe_mode"
       android:theme="@style/Theme.Rikkahub" />
+    <!-- 划词选中文字菜单：拆成「问问大小姐」和「大小姐翻译」两个入口 -->
+    <activity
+      android:name=".ui.activity.ProcessTextAskActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:label="@string/process_text_ask_label"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.PROCESS_TEXT" />
+
+        <category android:name="android.intent.category.DEFAULT" />
+
+        <data android:mimeType="text/plain" />
+      </intent-filter>
+    </activity>
+    <activity
+      android:name=".ui.activity.ProcessTextTranslateActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:label="@string/process_text_translate_label"
+      android:noHistory="true"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.PROCESS_TEXT" />
+
+        <category android:name="android.intent.category.DEFAULT" />
+
+        <data android:mimeType="text/plain" />
+      </intent-filter>
+    </activity>
     <activity
       android:name=".RouteActivity"
       android:configChanges="keyboardHidden|orientation|screenSize"
@@ -120,14 +151,6 @@
 
         <data android:mimeType="*/*" />
       </intent-filter>
-      <intent-filter>
-        <action android:name="android.intent.action.PROCESS_TEXT" />
-
-        <category android:name="android.intent.category.DEFAULT" />
-
-        <data android:mimeType="text/plain" />
-      </intent-filter>
-
       <intent-filter>
         <action android:name="me.rerere.rikkahub.action.TRANSLATE" />
         <category android:name="android.intent.category.DEFAULT" />

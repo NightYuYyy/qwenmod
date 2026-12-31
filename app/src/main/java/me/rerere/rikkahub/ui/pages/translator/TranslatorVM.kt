@@ -111,8 +111,8 @@ class TranslatorVM(
         // 先记下 job 再启动，finally 里才能拿它和 currentJob 比较
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val settings = settings.value
-                val targetLanguage = targetLanguage.value
+                val settings = settingsStore.awaitLoaded()
+                val targetLanguage = Locale.forLanguageTag(settings.translateTargetLanguage)
                 translationHandler.translateText(
                     settings = settings,
                     sourceText = inputText,
@@ -142,6 +142,13 @@ class TranslatorVM(
         }
         currentJob = job
         job.start()
+    }
+
+    /** 划词「大小姐翻译」：带入选中文字并立即开始翻译。 */
+    fun translateExternalText(text: String) {
+        if (text.isBlank()) return
+        _inputText.value = text
+        translate()
     }
 
     fun cancelTranslation() {

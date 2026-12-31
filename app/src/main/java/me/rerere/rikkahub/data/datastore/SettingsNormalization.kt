@@ -2,11 +2,21 @@ package me.rerere.rikkahub.data.datastore
 
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_ASSISTANT_NAME
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_ASSISTANT_PROMPT
+import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
+import me.rerere.rikkahub.data.ai.prompts.LEGACY_DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.model.Avatar
 
 /** 读盘后和每次修改后都要过一遍，保证内存里的设置始终是规整的。 */
 internal fun Settings.normalized(): Settings =
-    withBuiltInDefaults().withoutInvalidReferences().withValuesInRange()
+    // 旧版内置的回复建议提示词若未被用户改过，升级到新的默认提示词；自定义过的保持原样
+    (if (suggestionPrompt == LEGACY_DEFAULT_SUGGESTION_PROMPT) {
+        copy(suggestionPrompt = DEFAULT_SUGGESTION_PROMPT)
+    } else {
+        this
+    })
+        .withBuiltInDefaults()
+        .withoutInvalidReferences()
+        .withValuesInRange()
 
 // 补齐缺失的内置提供商/助手/TTS，内置提供商的描述信息始终以代码里的为准
 internal fun Settings.withBuiltInDefaults(): Settings {
