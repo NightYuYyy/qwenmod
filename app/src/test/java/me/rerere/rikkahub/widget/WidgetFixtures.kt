@@ -76,9 +76,19 @@ internal class RecordingHost : WidgetHost {
         return pin()
     }
 
-    override fun render(id: Int) { rendered += id }
-    override fun schedule(minutes: Int) { scheduled += minutes }
-    override fun cancel(minutes: Int) { cancelled += minutes }
-    override fun refresh(ids: Set<Int>) { refreshes += ids }
-    override fun copy(text: String) { copies += text }
+    override fun render(id: Int) {
+        rendered += id
+    }
+    override fun schedule(minutes: Int) {
+        scheduled += minutes
+    }
+    override fun cancel(minutes: Int) {
+        cancelled += minutes
+    }
+    override fun refresh(ids: Set<Int>) {
+        refreshes += ids
+    }
+    override fun copy(text: String) {
+        copies += text
+    }
 }

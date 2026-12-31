@@ -25,7 +25,10 @@ class McpWidgetValidationTest {
     )
 
     @Test fun `accepts read only schema and rejects approval`() {
-        val good = McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true, name = "server_status", readOnly = true))
+        val good = McpWidgetValidator.validate(
+            config(),
+            McpWidgetToolInfo(server, true, name = "server_status", readOnly = true)
+        )
         assertTrue(good.valid)
         val bad = McpWidgetValidator.validate(
             config(),
@@ -36,14 +39,19 @@ class McpWidgetValidationTest {
 
     @Test fun `rejects unknown schema and unsafe values`() {
         val invalid = config().copy(schema = "other", body = "<script>alert(1)</script>")
-        val result = McpWidgetValidator.validate(invalid, McpWidgetToolInfo(server, true, name = "server_status", readOnly = true))
+        val result = McpWidgetValidator.validate(
+            invalid,
+            McpWidgetToolInfo(server, true, name = "server_status", readOnly = true)
+        )
         assertFalse(result.valid)
         assertTrue(result.errors.any { it.contains("schema") })
         assertTrue(result.errors.any { it.contains("unsafe") })
     }
 
     @Test fun `requires trusted read only metadata without scanning prose`() {
-        assertFalse(McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true, name = "server_status")).valid)
+        assertFalse(
+            McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true, name = "server_status")).valid
+        )
         assertTrue(
             McpWidgetValidator.validate(
                 config(),
@@ -115,7 +123,10 @@ class McpWidgetValidationTest {
             metrics = emptyList(),
             body = "State: {{state}}",
         )
-        val validation = McpWidgetValidator.validate(configured, McpWidgetToolInfo(server, true, name = "server_status", readOnly = true))
+        val validation = McpWidgetValidator.validate(
+            configured,
+            McpWidgetToolInfo(server, true, name = "server_status", readOnly = true)
+        )
         assertTrue(validation.valid)
         val rendered = renderMcpWidget(
             configured,

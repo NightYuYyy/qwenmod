@@ -42,7 +42,11 @@ class McpWidgetStore(
     }
 
     /** A late worker must never overwrite a deleted or reconfigured instance. */
-    internal fun saveSnapshot(id: Int, nonce: String, snapshot: McpWidgetSnapshot): Boolean = synchronized(preferences) {
+    internal fun saveSnapshot(
+        id: Int,
+        nonce: String,
+        snapshot: McpWidgetSnapshot
+    ): Boolean = synchronized(preferences) {
         if (getBindingNonce(id) != nonce) return false
         preferences.edit { putString(snapshotKey(id), JsonInstant.encodeToString(snapshot)) }
         true

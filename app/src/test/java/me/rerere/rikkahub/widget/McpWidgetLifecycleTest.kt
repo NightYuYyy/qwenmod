@@ -145,7 +145,9 @@ class McpWidgetLifecycleTest {
         val reviewed = review()
         host.live.addAll(listOf(1, 2, 3, 4))
         listOf(15, 90, 15).forEachIndexed { i, minutes ->
-            assertTrue(manager.confirmAndBind(i + 1, reviewed.config.copy(refreshMinutes = minutes), reviewed.tool, true))
+            assertTrue(
+                manager.confirmAndBind(i + 1, reviewed.config.copy(refreshMinutes = minutes), reviewed.tool, true)
+            )
         }
         assertEquals(listOf(15, 90, 15), host.scheduled)
 
@@ -180,8 +182,13 @@ class McpWidgetLifecycleTest {
         assertTrue(manager.confirmAndBind(2, reviewed.config, reviewed.tool, true))
         val nonce = requireNotNull(store.getBindingNonce(1))
         val render = McpWidgetRenderSnapshot(
-            title = "NAS", heroLabel = "CPU", heroValue = "42", heroUnit = "%",
-            metrics = listOf(RenderedWidgetMetricSnapshot("Disk", "70", "%")), body = "OK", footer = "Home",
+            title = "NAS",
+            heroLabel = "CPU",
+            heroValue = "42",
+            heroUnit = "%",
+            metrics = listOf(RenderedWidgetMetricSnapshot("Disk", "70", "%")),
+            body = "OK",
+            footer = "Home",
         )
         assertTrue(store.saveSnapshot(1, nonce, McpWidgetSnapshot(McpWidgetSnapshotStatus.SUCCESS, render)))
         host.refreshes.clear()
@@ -220,7 +227,10 @@ class McpWidgetLifecycleTest {
 
     @Test
     fun `manifest keeps lifecycle and custom receivers private and only declares the system update filter`() {
-        val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml")).first { it.exists() }
+        val manifest = listOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml")
+        ).first { it.exists() }
         val xml = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(manifest)
         val receivers = xml.getElementsByTagName("receiver")
         val widgets = (0 until receivers.length).map { receivers.item(it) as Element }
@@ -231,7 +241,10 @@ class McpWidgetLifecycleTest {
             val actions = receiver.getElementsByTagName("action")
             if (name == "McpWidgetProvider") {
                 assertEquals(1, actions.length)
-                assertEquals("android.appwidget.action.APPWIDGET_UPDATE", (actions.item(0) as Element).getAttribute("android:name"))
+                assertEquals(
+                    "android.appwidget.action.APPWIDGET_UPDATE",
+                    (actions.item(0) as Element).getAttribute("android:name")
+                )
             } else {
                 assertEquals(0, actions.length)
             }

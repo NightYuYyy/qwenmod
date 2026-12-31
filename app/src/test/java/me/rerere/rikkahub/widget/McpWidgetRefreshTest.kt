@@ -147,7 +147,10 @@ class McpWidgetRefreshTest {
         mcp.answer = { response(4) }
         val recovered = coordinator.refreshAll(70)
         assertEquals(3, mcp.calls.size)
-        assertTrue(recovered.all { it.snapshot.status == McpWidgetSnapshotStatus.SUCCESS && it.snapshot.errorCode == null })
+        assertTrue(recovered.all {
+            it.snapshot.status == McpWidgetSnapshotStatus.SUCCESS &&
+                it.snapshot.errorCode == null
+        })
         assertEquals("Value 4", store.getSnapshot(2)?.render?.body)
     }
 
@@ -228,7 +231,10 @@ class McpWidgetRefreshTest {
         )
         for (oauth in unauthorized) {
             mcp.config = server.copy(commonOptions = server.commonOptions.copy(oauth = oauth))
-            assertEquals(McpWidgetErrorCode.OAUTH_NOT_AUTHORIZED.name, coordinator.refreshWidget(1, 2).snapshot.errorCode)
+            assertEquals(
+                McpWidgetErrorCode.OAUTH_NOT_AUTHORIZED.name,
+                coordinator.refreshWidget(1, 2).snapshot.errorCode
+            )
         }
         mcp.config = server
         for ((tool, code) in listOf(

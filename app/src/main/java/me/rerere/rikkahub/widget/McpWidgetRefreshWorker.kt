@@ -73,7 +73,9 @@ internal object McpWidgetRefreshScheduler {
             .setInitialDelay(interval, TimeUnit.MINUTES)
             .setInputData(workDataOf(INTERVAL to minutes))
             .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(name(minutes), ExistingPeriodicWorkPolicy.KEEP, request)
+        WorkManager.getInstance(
+            context
+        ).enqueueUniquePeriodicWork(name(minutes), ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
     fun cancel(context: Context, minutes: Int) {

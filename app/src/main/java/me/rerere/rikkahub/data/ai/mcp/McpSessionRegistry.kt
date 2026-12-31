@@ -75,19 +75,24 @@ private class McpSession(initialConfig: McpServerConfig) {
     val lifecycleMutex = Mutex()
     var reconnectJob: Job? = null
     var reconnectAttempt: Int = 0
+
     /** 每次配置参数变化递增，排队中的旧配置连接发现版本不符就放弃，避免重复连同一地址 */
     @Volatile
     var configRevision: Long = 1L
+
     @Volatile
     var degraded: Boolean = false
+
     @Volatile
     var degradedAt: Long = 0L
+
     @Volatile
     var degradedReason: String? = null
 
     /** 对话触发的重连，持有 [lifecycleMutex] 时发起 */
     @Volatile
     var recoveryJob: Job? = null
+
     @Volatile
     var recoveryStartedAtMs: Long? = null
 

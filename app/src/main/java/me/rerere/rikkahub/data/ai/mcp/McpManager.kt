@@ -28,9 +28,9 @@ import me.rerere.oauth.OAuthHttpClient
 import me.rerere.oauth.OAuthLoopbackCallbackServer
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.assistant.TOOL_OUTPUT_FAILED
-import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.ai.tools.selector.McpToolRouting
 import me.rerere.rikkahub.data.ai.tools.selector.ToolRouterLogger
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.model.Assistant
@@ -239,5 +239,7 @@ internal suspend fun CallToolResult.toToolOutput(
     }
     return if (failure != null && parts.none { it is UIMessagePart.Text }) {
         parts + UIMessagePart.Text("MCP tool failed", failure)
-    } else parts
+    } else {
+        parts
+    }
 }

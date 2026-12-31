@@ -47,7 +47,9 @@ class McpWidgetProvider : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_mcp_fixed)
             val open = Intent(context, RouteActivity::class.java)
                 .setAction(ACTION_OPEN_WIDGET)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
             views.setOnClickPendingIntent(
                 R.id.widget_root,
                 PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE),
@@ -61,7 +63,12 @@ class McpWidgetProvider : AppWidgetProvider() {
                     .putExtra(EXTRA_NONCE, binding.nonce)
                 views.setOnClickPendingIntent(
                     view,
-                    PendingIntent.getBroadcast(context, id, intent, PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE),
+                    PendingIntent.getBroadcast(
+                        context,
+                        id,
+                        intent,
+                        PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    ),
                 )
             }
             action(R.id.widget_refresh, ACTION_REFRESH, binding != null)
@@ -85,7 +92,12 @@ class McpWidgetProvider : AppWidgetProvider() {
             fun text(view: Int, value: String) {
                 views.setTextViewText(view, value)
                 views.setTextColor(view, foreground)
-                views.setViewVisibility(view, if (value.isBlank() && view != R.id.widget_body) View.GONE else View.VISIBLE)
+                views.setViewVisibility(view, if (value.isBlank() &&
+                    view != R.id.widget_body) {
+                    View.GONE
+                } else {
+                    View.VISIBLE
+                })
             }
             text(R.id.widget_title, render?.title ?: config?.header?.title ?: "MCP widget #$id")
             text(R.id.widget_hero, render?.heroText().orEmpty())
@@ -96,7 +108,10 @@ class McpWidgetProvider : AppWidgetProvider() {
                 listOf(snapshot.statusText(), render?.body.orEmpty()).filter(String::isNotBlank).joinToString("\n")
             }
             text(R.id.widget_body, body)
-            text(R.id.widget_footer, snapshot.footerText { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)) })
+            text(
+                R.id.widget_footer,
+                snapshot.footerText { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(it)) }
+            )
             val size = render?.size ?: config?.presentation?.size ?: config?.size
             val heroSize = when (size) {
                 "2x2" -> 18f
