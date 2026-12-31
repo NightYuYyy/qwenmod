@@ -44,6 +44,9 @@ import me.rerere.rikkahub.data.sync.webdav.WebDavSync
 import me.rerere.rikkahub.service.memoryDreamKeepAlive
 import me.rerere.rikkahub.utils.DEFAULT_USER_AGENT
 import me.rerere.rikkahub.utils.sanitizeUserAgent
+import me.rerere.rikkahub.widget.McpWidgetBindingManager
+import me.rerere.rikkahub.widget.McpWidgetRefreshCoordinator
+import me.rerere.rikkahub.widget.McpWidgetStore
 import me.rerere.search.SearchService
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -155,6 +158,12 @@ val dataSourceModule = module {
             routerLogger = get(),
         )
     }
+
+    single { McpWidgetStore(get<Context>()) }
+
+    single { McpWidgetRefreshCoordinator(get(), get(), get()) }
+
+    single { McpWidgetBindingManager(get()) }
 
     single {
         MemoryConsolidator(

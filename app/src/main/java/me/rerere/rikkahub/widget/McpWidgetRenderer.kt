@@ -1,0 +1,108 @@
+package me.rerere.rikkahub.widget
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import me.rerere.ai.ui.UIMessagePart
+
+private val widgetJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+/** Extracts the textual MCP response and accepts JSON objects only for bindings. */
+fun parseMcpWidgetResult(parts: List<UIMessagePart>, maxBytes: Int = MCP_WIDGET_MAX_RESPONSE_BYTES): McpWidgetResult {
+    val text = parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }.trim()
+    if (text.toByteArray(Charsets.UTF_8).size > maxBytes) {
+        return McpWidgetResult.Error(McpWidgetErrorCode.RESPONSE_TOO_LARGE, "MCP response is too large")
+    }
+    if (text.isBlank()) return McpWidgetResult.Error(McpWidgetErrorCode.INVALID_RESULT, "MCP response is empty")
+    return runCatching { widgetJson.parseToJsonElement(text) }.fold(
+        onSuccess = { parsed ->
+            when (parsed) {
+                is JsonObject -> McpWidgetResult.Json(parsed)
+                else -> McpWidgetResult.PlainText(text.take(MCP_WIDGET_MAX_VALUE_LENGTH))
+            }
+        },
+        onFailure = { McpWidgetResult.PlainText(text.take(MCP_WIDGET_MAX_VALUE_LENGTH)) },
+    )
+}
+
+/** Resolves a conservative dotted path, with optional array indexes. */
+fun resolveMcpWidgetJsonPath(root: JsonElement, path: String): JsonElement? {
+    if (path.isBlank()) return null
+    var current: JsonElement = root
+    val tokens = Regex("(?:^|\\.)([A-Za-z][A-Za-z0-9_]*)|\\[(\\d+)]").findAll(path)
+    var consumed = 0
+    tokens.forEach { match ->
+        if (match.range.first > consumed && !(consumed == 0 && match.range.first == 0)) return@forEach
+        val key = match.groups[1]?.value
+        val index = match.groups[2]?.value?.toIntOrNull()
+        current = when {
+            key != null -> (current as? JsonObject)?.get(key) ?: return null
+            index != null -> (current as? JsonArray)?.getOrNull(index) ?: return null
+            else -> return null
+        }
+        consumed = match.range.last + 1
+    }
+    return if (consumed == path.length) current else null
+}
+
+fun renderMcpWidget(config: McpWidgetConfig, result: McpWidgetResult, now: Long = System.currentTimeMillis()): Result<McpWidgetRenderState> {
+    val root = when (result) {
+        is McpWidgetResult.Json -> result.value
+        is McpWidgetResult.PlainText -> null
+        is McpWidgetResult.Error -> return Result.failure(IllegalArgumentException(result.message))
+    }
+    fun bind(value: String, label: String): String {
+        if (root == null) return if (value.contains("{{")) throw MissingWidgetPath(label) else value
+        return interpolateWidgetValue(value, root, label)
+    }
+    return runCatching {
+        val plain = (result as? McpWidgetResult.PlainText)?.value.orEmpty()
+        val body = if (root == null && config.body != null && !config.body.contains("{{")) {
+            if (config.body.isBlank()) plain else config.body
+        } else {
+            config.body?.let { bind(it, "body") }.orEmpty().ifBlank { plain }
+        }
+        val hero = config.hero
+        McpWidgetRenderState(
+            title = config.header.title,
+            heroLabel = hero?.label.orEmpty(),
+            heroValue = hero?.let { bind(it.value, "hero.value") }.orEmpty(),
+            heroUnit = hero?.unit.orEmpty(),
+            metrics = config.metrics.mapIndexed { index, metric ->
+                RenderedWidgetMetric(metric.label, bind(metric.value, "metrics[$index].value"), metric.unit.orEmpty())
+            },
+            body = body,
+            footer = config.footer?.source?.let { bind(it, "footer.source") }.orEmpty(),
+            updatedAt = now,
+        )
+    }
+}
+
+fun interpolateWidgetValue(template: String, root: JsonElement, field: String = "value"): String {
+    val matches = Regex("\\{\\{([^{}]+)}}").findAll(template).toList()
+    if (matches.isEmpty()) return template.take(MCP_WIDGET_MAX_VALUE_LENGTH)
+    val output = buildString {
+        var cursor = 0
+        for (match in matches) {
+            append(template.substring(cursor, match.range.first))
+            val path = match.groupValues[1].trim()
+            val value = resolveMcpWidgetJsonPath(root, path) ?: throw MissingWidgetPath("$field ($path)")
+            append(jsonElementDisplayValue(value))
+            cursor = match.range.last + 1
+        }
+        append(template.substring(cursor))
+    }
+    if (output.length > MCP_WIDGET_MAX_VALUE_LENGTH) throw IllegalArgumentException("$field is too long")
+    return output
+}
+
+private fun jsonElementDisplayValue(value: JsonElement): String = when (value) {
+    is JsonPrimitive -> value.contentOrNull.orEmpty()
+    else -> value.toString()
+}
+
+class MissingWidgetPath(path: String) : IllegalArgumentException("JSON path is missing: $path")
+

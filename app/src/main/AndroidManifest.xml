@@ -282,6 +282,18 @@
       android:name=".service.AlarmReceiver"
       android:exported="false" />
 
+    <receiver
+      android:name=".widget.McpWidgetProvider"
+      android:exported="true"
+      android:label="@string/app_name">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/mcp_widget_info" />
+    </receiver>
+
     <!-- MOD r14: 23:30 催睡检查（一次性精确闹钟，到点只判断一次） -->
     <receiver
       android:name=".service.CompanionAlarmReceiver"
