@@ -1,10 +1,12 @@
 package me.rerere.rikkahub.service
 
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.uuid.Uuid
 
 class MessageAdmissionTest {
     private val plainText = listOf(UIMessagePart.Text("换个方向"))
@@ -128,6 +130,24 @@ class MessageAdmissionTest {
         assertEquals(
             InputAdmissionDecision.Queue(QueueHint.NONE),
             decideInputAdmission(plainText, answer = true, phase = InputPhase.Idle),
+        )
+    }
+
+    @Test
+    fun `a valid quote admits an otherwise empty turn`() {
+        val quote = MessageQuote(Uuid.random(), quotedText = "quoted source")
+
+        assertEquals(
+            InputAdmissionDecision.Queue(QueueHint.NONE),
+            decideInputAdmission(emptyList(), answer = true, phase = InputPhase.Idle, quote = quote),
+        )
+        assertEquals(
+            InputAdmissionDecision.Queue(QueueHint.ANSWER_FALSE),
+            decideInputAdmission(emptyList(), answer = false, phase = InputPhase.Idle, quote = quote),
+        )
+        assertEquals(
+            InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY),
+            decideInputAdmission(emptyList(), answer = true, phase = InputPhase.Idle),
         )
     }
 

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.service
 
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.model.Conversation
@@ -121,8 +122,13 @@ internal fun decideInputAdmission(
     content: List<UIMessagePart>,
     answer: Boolean,
     phase: InputPhase,
+    quote: MessageQuote? = null,
 ): InputAdmissionDecision {
-    if (content.isEmptyInputMessage()) return InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
+    // A quote-only turn is a real user turn. The quote snapshot is persisted with
+    // the message and becomes the request anchor later, so it must not be rejected
+    // by the ordinary body/attachment emptiness check.
+    val quoteOnly = content.isEmptyInputMessage() && quote?.isEmpty == false
+    if (content.isEmptyInputMessage() && !quoteOnly) return InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
     val text = content.steerablePlainTextOrNull()
     if (!answer) return InputAdmissionDecision.Queue(QueueHint.ANSWER_FALSE)
     if (text == null) {

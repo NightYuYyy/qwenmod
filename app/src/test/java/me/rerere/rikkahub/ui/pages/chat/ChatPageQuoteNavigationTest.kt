@@ -16,6 +16,17 @@ class ChatPageQuoteNavigationTest {
     }
 
     @Test
+    fun `trimmed source remains navigable from the saved quote snapshot`() {
+        val trimmed = UIMessage.assistant("old context answer")
+        val current = UIMessage.user("new turn")
+        val nodes = listOf(MessageNode.of(trimmed), MessageNode.of(current))
+
+        // Context trimming affects model visibility, while the persisted bubble
+        // and its snapshot remain available for UI navigation.
+        assertEquals(0, messageIndexForQuote(nodes, trimmed.id))
+    }
+
+    @Test
     fun `quote source resolves the selected message node`() {
         val existing = UIMessage.assistant("answer")
         val nodes = listOf(MessageNode.of(existing))

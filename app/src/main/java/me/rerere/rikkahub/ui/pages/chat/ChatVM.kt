@@ -360,13 +360,13 @@ class ChatVM(
      * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
      */
     fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true, quote: MessageQuote? = inputState.quote) {
-        if (content.isEmptyInputMessage()) return
+        if (content.isEmptyInputMessage() && quote?.isEmpty != false) return
 
         chatService.sendMessage(_conversationId, content, answer, quote)
     }
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid, quote: MessageQuote? = inputState.quote) {
-        if (parts.isEmptyInputMessage()) return
+        if (parts.isEmptyInputMessage() && quote?.isEmpty != false) return
 
         viewModelScope.launch {
             chatService.editMessage(_conversationId, messageId, parts, quote)

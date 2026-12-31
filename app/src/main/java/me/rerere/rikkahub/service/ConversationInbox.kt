@@ -215,7 +215,7 @@ class ConversationInbox {
         queueHint: QueueHint = QueueHint.NONE,
         quote: MessageQuote? = null,
     ): Uuid? {
-        if (parts.isEmptyInputMessage()) {
+        if (parts.isEmptyInputMessage() && quote?.isEmpty != false) {
             reply?.complete(null)
             return null
         }
@@ -321,8 +321,8 @@ class ConversationInbox {
 
     @Synchronized
     fun finishEdit(id: Uuid, parts: List<UIMessagePart>? = null): QueuedMessage? {
-        if (parts != null && parts.isEmptyInputMessage()) return null
         val previous = state.value.messages.find { it.id == id } ?: return null
+        if (parts != null && parts.isEmptyInputMessage() && previous.quote?.isEmpty != false) return null
         mutableState.value = state.value.copy(
             items = state.value.items.map {
                 if (it.id == id) {

@@ -115,6 +115,30 @@ import me.rerere.ui.webview.WebViewContentCache
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
+internal data class MessageQuoteActionState(
+    val bubbleLongPressEnabled: Boolean,
+    val actionSheetVisible: Boolean,
+    val enabled: Boolean,
+)
+
+internal fun messageQuoteActionState(
+    role: MessageRole,
+    showAssistantBubble: Boolean,
+    sourceVisible: Boolean,
+): MessageQuoteActionState = if (role == MessageRole.ASSISTANT) {
+    MessageQuoteActionState(
+        bubbleLongPressEnabled = showAssistantBubble && sourceVisible,
+        actionSheetVisible = true,
+        enabled = sourceVisible,
+    )
+} else {
+    MessageQuoteActionState(
+        bubbleLongPressEnabled = false,
+        actionSheetVisible = false,
+        enabled = false,
+    )
+}
+
 @Composable
 fun ChatMessage(
     node: MessageNode,
@@ -168,6 +192,11 @@ fun ChatMessage(
         return
     }
     val settings = LocalSettings.current.displaySetting
+    val quoteActionState = messageQuoteActionState(
+        role = message.role,
+        showAssistantBubble = settings.showAssistantBubble,
+        sourceVisible = quoteEnabled,
+    )
     val chatFontFamily = LocalChatFontFamily.current ?: rememberChatFontFamily(settings)
     val textStyle = LocalTextStyle.current.copy(
         fontSize = LocalTextStyle.current.fontSize * settings.fontSizeRatio,
@@ -223,7 +252,7 @@ fun ChatMessage(
                 quote = message.quote,
                 onQuoteClick = onQuoteClick,
                 sourceMessageId = message.id,
-                onQuote = onQuote?.takeIf { quoteEnabled },
+                onQuote = onQuote?.takeIf { quoteActionState.bubbleLongPressEnabled },
             )
 
             message.translation?.let { translation ->
@@ -286,12 +315,22 @@ fun ChatMessage(
             onSelectAndCopy = {
                 showSelectCopySheet = true
             },
-            // Assistant quote entry is attached to each rendered bubble below. Keep only the
-            // disabled action for an unavailable source so the reason remains discoverable.
-            onQuote = if (message.role == MessageRole.ASSISTANT && !quoteEnabled && quoteDisabledReason != null) {
-                {}
-            } else null,
-            quoteEnabled = quoteEnabled,
+            // Keep a whole-message quote entry in the action sheet. This is also the fallback
+            // when assistant bubbles are hidden, since there is no bubble long-press target in
+            // that setting. A context-gated disabled action remains visible when the source was
+            // trimmed so the user gets the reason instead of an apparently missing feature.
+            onQuote = if (quoteActionState.actionSheetVisible) {
+                if (quoteActionState.enabled && onQuote != null) {
+                    { onQuote(MessageQuote(sourceMessageId = message.id, quotedText = message.toText())) }
+                } else if (quoteDisabledReason != null) {
+                    {}
+                } else {
+                    null
+                }
+            } else {
+                null
+            },
+            quoteEnabled = quoteActionState.enabled,
             quoteDisabledReason = quoteDisabledReason,
             isFavorite = isFavorite,
             onToggleFavorite = onToggleFavorite,

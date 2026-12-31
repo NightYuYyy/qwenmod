@@ -72,6 +72,21 @@ class ConversationMessagesTest {
     }
 
     @Test
+    fun `quote-only user message is stored with its render snapshot`() {
+        val quote = MessageQuote(Uuid.random(), paragraphIndex = 0, quotedText = "source paragraph")
+        val user = UIMessage(
+            role = MessageRole.USER,
+            parts = emptyList(),
+            quote = quote,
+        )
+        val conversation = conversationOf(user.toMessageNode())
+
+        val stored = conversation.currentMessages.single()
+        assertEquals(quote, stored.quote)
+        assertEquals("source paragraph", stored.quote?.quotedText)
+    }
+
+    @Test
     fun `editing with an explicit clear removes the original quote`() {
         val quote = MessageQuote(Uuid.random(), paragraphIndex = 1, quotedText = "quoted")
         val reply = UIMessage.user("old").copy(quote = quote)

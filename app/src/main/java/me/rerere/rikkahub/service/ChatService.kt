@@ -55,6 +55,7 @@ import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
+import me.rerere.ai.ui.isVisibleIn
 import me.rerere.ai.ui.toNotificationSummary
 import me.rerere.ai.ui.toPlainTextSummary
 import me.rerere.common.android.Logging
@@ -891,6 +892,24 @@ class ChatService(
     }
 
     /**
+     * Steers are transient and do not carry a persisted [MessageQuote]. Only
+     * inject an anchor when the source belongs to this conversation's current
+     * model context. This keeps a stale or cross-conversation web request from
+     * leaking its quoted snapshot into an in-flight turn.
+     */
+    private fun quoteAnchorForSteer(
+        session: ConversationSession,
+        quote: MessageQuote?,
+        userText: String,
+    ): String? {
+        val current = session.state.value
+        val assistant = settingsStore.settingsFlow.value.getAssistantOf(current)
+        return quote
+            ?.takeIf { !it.isEmpty && it.isVisibleIn(current.currentMessages, assistant.contextMessageLimit) }
+            ?.anchorText(userText)
+    }
+
+    /**
      * MOD Web #37: 发送并返回准入结果（插话 / 入队 / 拒绝），供 Web 端展示发送结果状态。
      */
     fun sendMessageWithAdmission(
@@ -899,17 +918,15 @@ class ChatService(
         answer: Boolean = true,
         quote: MessageQuote? = null,
     ): InputAdmissionDecision? {
-        if (content.isEmptyInputMessage()) return null
+        if (content.isEmptyInputMessage() && quote?.isEmpty != false) return null
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             // MOD r18: 所有文本/附件/长按发送共用统一准入，不再只看 isGenerating + Generating。
             val phase = session.inputPhase()
-            return when (val admission = decideInputAdmission(content, answer, phase)) {
+            return when (val admission = decideInputAdmission(content, answer, phase, quote)) {
                 is InputAdmissionDecision.Reject -> null
                 is InputAdmissionDecision.Steer -> {
-                    val steerText =
-                        quote?.anchorText(content.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
-                            ?: admission.text
+                    val steerText = quoteAnchorForSteer(session, quote, admission.text) ?: admission.text
                     if (phase == InputPhase.AwaitingApproval) {
                         acceptApprovalSteerLocked(session, admission.copy(text = steerText))
                     } else {
@@ -948,7 +965,7 @@ class ChatService(
             val message = session.inbox.state.value.messages.find { it.id == messageId } ?: return
             if (message.isEditing) return
             val phase = session.inputPhase()
-            when (val admission = decideInputAdmission(message.parts, message.answer, phase)) {
+            when (val admission = decideInputAdmission(message.parts, message.answer, phase, message.quote)) {
                 is InputAdmissionDecision.Reject -> return
                 is InputAdmissionDecision.Steer -> {
                     if (message.assistantOwned || message.reply != null) {
@@ -957,8 +974,10 @@ class ChatService(
                         return
                     }
                     val removed = session.inbox.remove(message.id) as? QueuedMessage ?: return
-                    val steerText = message.quote?.anchorText(
-                        message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+                    val steerText = quoteAnchorForSteer(
+                        session,
+                        message.quote,
+                        message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text },
                     ) ?: admission.text
                     if (phase == InputPhase.AwaitingApproval) {
                         acceptApprovalSteerLocked(session, admission.copy(text = steerText))

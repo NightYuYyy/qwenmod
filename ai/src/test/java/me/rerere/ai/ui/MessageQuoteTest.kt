@@ -71,6 +71,18 @@ class MessageQuoteTest {
     }
 
     @Test
+    fun `quote-only user message renders its persisted snapshot into the request anchor`() {
+        val quote = MessageQuote(Uuid.random(), quotedText = "saved source")
+        val user = UIMessage(role = MessageRole.USER, parts = emptyList(), quote = quote)
+
+        val anchored = user.withQuoteAnchor()
+
+        assertEquals(null, anchored.quote)
+        assertEquals(1, anchored.parts.size)
+        assertTrue(anchored.toText().contains("> saved source"))
+    }
+
+    @Test
     fun `paragraph index is stable in prompt anchor`() {
         val quote = MessageQuote(Uuid.random(), paragraphIndex = 2, quotedText = "line one\nline two")
         assertTrue(quote.anchorText("ask").contains("paragraph 3"))
