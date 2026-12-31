@@ -87,6 +87,18 @@ class ConversationMessagesTest {
     }
 
     @Test
+    fun `editing a quote-only user message keeps its quote snapshot`() {
+        val quote = MessageQuote(Uuid.random(), paragraphIndex = 0, quotedText = "source paragraph")
+        val original = UIMessage(role = MessageRole.USER, parts = emptyList(), quote = quote)
+        val conversation = conversationOf(original.toMessageNode())
+
+        val edited = conversation.editMessage(original.id, emptyList(), quote = quote)
+
+        assertEquals(quote, edited.currentMessages.single().quote)
+        assertTrue(edited.currentMessages.single().parts.isEmpty())
+    }
+
+    @Test
     fun `editing with an explicit clear removes the original quote`() {
         val quote = MessageQuote(Uuid.random(), paragraphIndex = 1, quotedText = "quoted")
         val reply = UIMessage.user("old").copy(quote = quote)

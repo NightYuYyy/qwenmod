@@ -166,7 +166,7 @@ class ChatInputState {
     }
 
     fun isEmpty(): Boolean {
-        return textContent.text.isBlank() && messageContent.isEmpty() && quote == null
+        return textContent.text.isBlank() && messageContent.isEmpty() && quote?.isEmpty != false
     }
 
     /**

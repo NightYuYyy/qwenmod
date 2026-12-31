@@ -318,6 +318,7 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val quoteUnavailableContextMessage = stringResource(R.string.chat_quote_unavailable_context)
     val quoteSourceMissingMessage = stringResource(R.string.chat_quote_source_missing)
+    val quoteSendFailedMessage = stringResource(R.string.chat_quote_send_failed)
     val workspaceRepository: WorkspaceRepository = koinInject()
     val virtualScreenManager: VirtualScreenManager = koinInject()
     val virtualScreenActive by virtualScreenManager.sessionActive.collectAsStateWithLifecycle()
@@ -452,7 +453,7 @@ virtualScreenActive = virtualScreenActive,
                             toaster.show("请先选择模型", type = ToastType.Error)
                             return@ChatInput
                         }
-                        if (inputState.isEditing()) {
+                        val accepted = if (inputState.isEditing()) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
@@ -462,10 +463,14 @@ virtualScreenActive = virtualScreenActive,
                             chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                             vm.handleMessageSend(inputState.getContents(), quote = inputState.quote)
                         }
-                        inputState.clearInput()
+                        if (accepted) {
+                            inputState.clearInput()
+                        } else {
+                            toaster.show(quoteSendFailedMessage, type = ToastType.Warning)
+                        }
                     },
                     onLongSendClick = {
-                        if (inputState.isEditing()) {
+                        val accepted = if (inputState.isEditing()) {
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
@@ -475,7 +480,11 @@ virtualScreenActive = virtualScreenActive,
                             chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                             vm.handleMessageSend(content = inputState.getContents(), answer = false, quote = inputState.quote)
                         }
-                        inputState.clearInput()
+                        if (accepted) {
+                            inputState.clearInput()
+                        } else {
+                            toaster.show(quoteSendFailedMessage, type = ToastType.Warning)
+                        }
                     },
                     onUpdateChatModel = vm::setChatModel,
                     onUpdateAssistant = vm::updateAssistant,

@@ -2444,7 +2444,7 @@ class ChatService(
         quote: MessageQuote? = null,
         preserveQuote: Boolean = false,
     ) {
-        if (parts.isEmptyInputMessage()) return
+        if (parts.isEmptyInputMessage() && quote?.isEmpty != false) return
         val settings = settingsStore.awaitLoaded()
 
         mutate(conversationId) { conversation ->

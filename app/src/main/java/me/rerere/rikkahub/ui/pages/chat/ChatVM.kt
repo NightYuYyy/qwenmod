@@ -359,18 +359,19 @@ class ChatVM(
      * @param content 消息内容
      * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
      */
-    fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true, quote: MessageQuote? = inputState.quote) {
-        if (content.isEmptyInputMessage() && quote?.isEmpty != false) return
+    fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true, quote: MessageQuote? = inputState.quote): Boolean {
+        if (content.isEmptyInputMessage() && quote?.isEmpty != false) return false
 
-        chatService.sendMessage(_conversationId, content, answer, quote)
+        return chatService.sendMessageWithAdmission(_conversationId, content, answer, quote) != null
     }
 
-    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid, quote: MessageQuote? = inputState.quote) {
-        if (parts.isEmptyInputMessage() && quote?.isEmpty != false) return
+    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid, quote: MessageQuote? = inputState.quote): Boolean {
+        if (parts.isEmptyInputMessage() && quote?.isEmpty != false) return false
 
         viewModelScope.launch {
             chatService.editMessage(_conversationId, messageId, parts, quote)
         }
+        return true
     }
 
     fun handleCompressContext(additionalPrompt: String, keepRecentMessages: Int) {

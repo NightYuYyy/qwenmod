@@ -76,4 +76,10 @@
   <string name="chat_page_continue_confirm_title">要将续写提示词添加到草稿吗？</string>
   <string name="chat_page_continue_confirm">添加到草稿</string>
   <string name="chat_page_continue_already_in_draft">续写提示词已在草稿中</string>
+  <string name="chat_quote_reply">正在回复此消息</string>
+  <string name="chat_quote_action">引用并提问</string>
+  <string name="chat_quote_unavailable_context">此消息已不在当前模型上下文中</string>
+  <string name="chat_quote_source_missing">原消息已不可用，已保留引用内容</string>
+  <string name="chat_quote_label">引用的回复</string>
+  <string name="chat_quote_send_failed">无法发送此引用，请输入消息或选择其他引用</string>
 </resources>

@@ -152,6 +152,18 @@ class MessageAdmissionTest {
     }
 
     @Test
+    fun `quote-only turns stay queued while a generation is active`() {
+        val quote = MessageQuote(Uuid.random(), quotedText = "quoted source")
+
+        for (phase in listOf(InputPhase.Streaming, InputPhase.ToolExecuting, InputPhase.AwaitingApproval)) {
+            assertEquals(
+                InputAdmissionDecision.Queue(QueueHint.ATTACHMENT_NOT_STEERABLE),
+                decideInputAdmission(emptyList(), answer = true, phase = phase, quote = quote),
+            )
+        }
+    }
+
+    @Test
     fun `attachments answer false compression terminal and pause never silently become steer`() {
         for (phase in listOf(InputPhase.Streaming, InputPhase.ToolExecuting, InputPhase.AwaitingApproval)) {
             assertEquals(

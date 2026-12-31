@@ -139,6 +139,16 @@ class ChatInputStateTest {
     }
 
     @Test
+    fun `blank quote does not enable sending or persist a draft`() {
+        val state = ChatInputState().apply {
+            updateQuote(MessageQuote(Uuid.random(), quotedText = "   "))
+        }
+
+        assertTrue(state.isEmpty())
+        assertTrue(state.toDraft().isEmpty())
+    }
+
+    @Test
     fun `draft of missing message keeps text and new attachments`() {
         val original = UIMessagePart.Image("file:///old.png")
         val added = UIMessagePart.Image("file:///new.png")
