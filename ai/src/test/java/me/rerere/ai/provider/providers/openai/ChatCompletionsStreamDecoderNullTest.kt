@@ -11,7 +11,9 @@ class ChatCompletionsStreamDecoderNullTest {
     @Test
     fun `bare EOF after content is rejected`() {
         val decoder = ChatCompletionsStreamDecoder()
-        decoder.accept(SseEvent(data = """{"id":"r1","choices":[{"delta":{"content":"partial"},"finish_reason":null}]}"""))
+        decoder.accept(
+            SseEvent(data = """{"id":"r1","choices":[{"delta":{"content":"partial"},"finish_reason":null}]}""")
+        )
 
         assertThrows(EOFException::class.java) { decoder.onClosed() }
     }
@@ -19,7 +21,9 @@ class ChatCompletionsStreamDecoderNullTest {
     @Test
     fun `finish reason allows EOF without DONE`() {
         val decoder = ChatCompletionsStreamDecoder()
-        decoder.accept(SseEvent(data = """{"id":"r1","choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}"""))
+        decoder.accept(
+            SseEvent(data = """{"id":"r1","choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}""")
+        )
 
         val chunks = decoder.onClosed()
         assertEquals(1, chunks.count { it is StreamChunk.Finish })

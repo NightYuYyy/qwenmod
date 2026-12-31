@@ -131,7 +131,7 @@ internal class AgentLoop(
 
     /** 返回 true 表示本次模型请求被用户插话打断，需要带着插话立刻重新请求 */
     private suspend fun generateStep(): Boolean {
-var recoveryAttempts = 0
+        var recoveryAttempts = 0
         while (true) {
             appendPendingParts(force = steerInterrupted)
             val current = message
@@ -197,37 +197,56 @@ var recoveryAttempts = 0
         var firstChunk: TimeMark? = null
         val retry = request.retry.copy(retryOn = { firstChunk == null && request.retry.retryOn(it) })
         var interrupted = false
+        var interruptionEmitted = false
+        suspend fun emitInterruption() {
+            if (firstChunk == null || interruptionEmitted) return
+            val partial = lastPreview ?: latest
+            val cleaned = partial.copy(
+                parts = partial.parts.filterNot { it is UIMessagePart.Tool && !it.isExecuted },
+                streamInterrupted = true,
+                finishedAt = null,
+            )
+            update(hooks.finishStep(cleaned, newPartsFrom = base.parts.size).copy(
+                streamInterrupted = true,
+                finishedAt = null,
+            ))
+            interruptionEmitted = true
+        }
         try {
             coroutineScope {
+                var workFailure: Throwable? = null
                 val work = launch {
-                    latest = withRetry(retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
-                        // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
-                        // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
-                        val handler = StreamChunkHandler(params.model)
-                        var attempt = stepStart
-                        request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
-                            try {
-                                val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
-                                attempt = handler.handle(listOf(attempt), chunk).single()
-                                if (chunk is StreamChunk.Finish) {
-                                    attempt = attempt.guardOutputLimit(chunk.finishReason, base.parts.size)
+                    try {
+                        latest = withRetry(retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
+                            val handler = StreamChunkHandler(params.model)
+                            var attempt = stepStart
+                            request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
+                                try {
+                                    val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
+                                    attempt = handler.handle(listOf(attempt), chunk).single()
+                                    if (chunk is StreamChunk.Finish) {
+                                        attempt = attempt.guardOutputLimit(chunk.finishReason, base.parts.size)
+                                    }
+                                    latest = attempt
+                                    lastPreview = preview(
+                                        attempt.withStepStats(base, mark.elapsedNow()),
+                                        newPartsFrom = base.parts.size,
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    // Merge and downstream failures are not network failures, so do not retry.
+                                    throw StreamChunkHandlingException(e)
                                 }
-                                latest = attempt
-                                lastPreview = preview(
-                                    attempt.withStepStats(base, mark.elapsedNow()),
-                                    newPartsFrom = base.parts.size,
-                                )
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Throwable) {
-                                // 合并失败或下游处理失败都不是网络故障，不能重放模型请求
-                                throw StreamChunkHandlingException(e)
                             }
+                            attempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
                         }
-                        attempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
+                    } catch (e: Throwable) {
+                        if (e is java.io.IOException) emitInterruption()
+                        // Keep the parent scope active so a partial stream can be emitted before propagating the failure.
+                        workFailure = e
                     }
-                }
-                val redirect = launch {
+                }`n                val redirect = launch {
                     hooks.awaitRedirect()
                     interrupted = true
                     work.cancel()
@@ -237,23 +256,15 @@ var recoveryAttempts = 0
                 } finally {
                     redirect.cancel()
                 }
+                workFailure?.let { failure ->
+                    if (!(interrupted && failure is CancellationException)) throw failure
+                }
             }
             return latest to interrupted
         } catch (e: StreamChunkHandlingException) {
             throw e.cause
         } catch (e: java.io.IOException) {
-            val partial = lastPreview ?: latest
-            if (firstChunk != null) {
-                val cleaned = partial.copy(
-                    parts = partial.parts.filterNot { it is UIMessagePart.Tool && !it.isExecuted },
-                    streamInterrupted = true,
-                    finishedAt = null,
-                )
-                update(hooks.finishStep(cleaned, newPartsFrom = base.parts.size).copy(
-                    streamInterrupted = true,
-                    finishedAt = null,
-                ))
-            }
+            emitInterruption()
             throw e
         }
     }

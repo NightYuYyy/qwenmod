@@ -197,7 +197,7 @@ class ResponseAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-response?.code?.let(onHttpFailure)
+                response?.code?.let(onHttpFailure)
                 val exception = parseStreamFailure(t, response)
 
                 RedactedLog.e(TAG, "onFailure: $exception / ${response?.toRedactedLogString()}", t)
