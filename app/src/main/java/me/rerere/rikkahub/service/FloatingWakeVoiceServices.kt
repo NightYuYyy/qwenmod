@@ -690,6 +690,10 @@ private class FloatingWakeVoiceSession(context: Context) : VoiceInteractionSessi
     private fun setCaptureHidden(value: Boolean) {
         if (hidden == value) return
         hidden = value
+        sessionToken?.let { token ->
+            KoinJavaComponent.getKoin().getOrNull<AssistantOverlayCoordinator>()
+                ?.onVoiceSessionVisualChanged(token, visible = !value)
+        }
         if (!value) compose?.requestLayout()
         val host = requireNotNull(window.window)
         host.attributes = host.attributes.apply { alpha = if (value) 0f else 1f }
