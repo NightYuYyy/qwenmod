@@ -49,9 +49,14 @@ fun resolveMcpWidgetJsonPath(root: JsonElement, path: String): JsonElement? {
 }
 
 fun renderMcpWidget(config: McpWidgetConfig, result: McpWidgetResult, now: Long = System.currentTimeMillis()): Result<McpWidgetRenderState> {
-    if (config.template !in setOf("metric", "status", "digest") ||
-        config.theme !in setOf("night", "light", "system") ||
-        config.size !in setOf("2x2", "4x2", "4x4")) {
+    val presentation = config.presentation
+    val template = presentation?.template ?: config.template
+    val theme = presentation?.theme ?: config.theme
+    val size = presentation?.size ?: config.size
+    if (template !in setOf("metric", "status", "digest") ||
+        theme !in setOf("night", "light", "system") ||
+        size !in setOf("2x2", "4x2", "4x4") ||
+        (config.background != null && !Regex("^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$").matches(config.background))) {
         return Result.failure(IllegalArgumentException("Unsupported widget presentation"))
     }
     val root = when (result) {
@@ -71,8 +76,8 @@ fun renderMcpWidget(config: McpWidgetConfig, result: McpWidgetResult, now: Long 
             config.body?.let { bind(it, "body") }.orEmpty().ifBlank { plain }
         }
         val hero = config.hero
-        val renderedHero = if (config.template == "metric") hero else null
-        val renderedMetrics = when (config.template) {
+        val renderedHero = if (template == "metric") hero else null
+        val renderedMetrics = when (template) {
             "status" -> emptyList()
             else -> config.metrics.mapIndexed { index, metric ->
                 RenderedWidgetMetric(metric.label, bind(metric.value, "metrics[$index].value"), metric.unit.orEmpty())
@@ -87,9 +92,10 @@ fun renderMcpWidget(config: McpWidgetConfig, result: McpWidgetResult, now: Long 
             body = body,
             footer = config.footer?.source?.let { bind(it, "footer.source") }.orEmpty(),
             updatedAt = now,
-            template = config.template,
-            theme = config.theme,
-            size = config.size,
+            template = template,
+            theme = theme,
+            size = size,
+            background = config.background,
         )
     }
 }

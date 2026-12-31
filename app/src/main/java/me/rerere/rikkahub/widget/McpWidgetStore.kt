@@ -41,7 +41,16 @@ class McpWidgetStore(private val preferences: SharedPreferences) {
             remove(configKey(appWidgetId))
             remove(nonceKey(appWidgetId))
             remove(snapshotKey(appWidgetId))
+            remove(refreshKey(appWidgetId))
         }
+    }
+
+    /** Prevents a third-party or overly eager launcher from causing an MCP call storm. */
+    fun tryAcquireRefresh(appWidgetId: Int, now: Long = System.currentTimeMillis()): Boolean {
+        val previous = preferences.getLong(refreshKey(appWidgetId), 0L)
+        if (now - previous < MIN_REFRESH_REQUEST_GAP_MS) return false
+        preferences.edit { putLong(refreshKey(appWidgetId), now) }
+        return true
     }
 
     fun widgetIds(): Set<Int> = preferences.all.keys.mapNotNull { key ->
@@ -59,10 +68,29 @@ class McpWidgetStore(private val preferences: SharedPreferences) {
         preferences.edit { putString(PENDING_KEY, JsonInstant.encodeToString(binding)) }
     }
 
-    fun takePendingBinding(nonce: String): McpWidgetPendingBinding? {
+    fun clearPendingBinding(nonce: String? = null) {
+        if (nonce == null || pendingBinding()?.nonce == nonce) {
+            preferences.edit { remove(PENDING_KEY) }
+        }
+    }
+
+    fun pendingBinding(now: Long = System.currentTimeMillis()): McpWidgetPendingBinding? {
         val binding = preferences.getString(PENDING_KEY, null)?.let {
             runCatching { JsonInstant.decodeFromString<McpWidgetPendingBinding>(it) }.getOrNull()
         }
+        if (binding == null) {
+            if (preferences.contains(PENDING_KEY)) preferences.edit { remove(PENDING_KEY) }
+            return null
+        }
+        if (binding.expiresAt <= now) {
+            preferences.edit { remove(PENDING_KEY) }
+            return null
+        }
+        return binding
+    }
+
+    fun takePendingBinding(nonce: String): McpWidgetPendingBinding? {
+        val binding = pendingBinding()
         if (binding?.nonce != nonce) return null
         preferences.edit { remove(PENDING_KEY) }
         return binding
@@ -76,9 +104,7 @@ class McpWidgetStore(private val preferences: SharedPreferences) {
     }
 
     fun takePendingConfig(): McpWidgetConfig? {
-        val value = preferences.getString(PENDING_KEY, null)?.let {
-            runCatching { JsonInstant.decodeFromString<McpWidgetPendingBinding>(it).config }.getOrNull()
-        }
+        val value = pendingBinding()?.config
         preferences.edit { remove(PENDING_KEY) }
         return value
     }
@@ -86,13 +112,16 @@ class McpWidgetStore(private val preferences: SharedPreferences) {
     private fun configKey(id: Int) = "$CONFIG_PREFIX$id"
     private fun snapshotKey(id: Int) = "$SNAPSHOT_PREFIX$id"
     private fun nonceKey(id: Int) = "$NONCE_PREFIX$id"
+    private fun refreshKey(id: Int) = "$REFRESH_PREFIX$id"
 
     companion object {
         const val PREFS_NAME = "mcp_widgets"
         private const val CONFIG_PREFIX = "config_"
         private const val SNAPSHOT_PREFIX = "snapshot_"
         private const val NONCE_PREFIX = "nonce_"
+        private const val REFRESH_PREFIX = "refresh_"
         private const val PENDING_KEY = "pending_config"
+        private const val MIN_REFRESH_REQUEST_GAP_MS = 1_000L
 
         fun newNonce(): String = java.util.UUID.randomUUID().toString()
     }

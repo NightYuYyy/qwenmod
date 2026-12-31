@@ -22,6 +22,17 @@ data class McpWidgetConfig(
     val footer: WidgetFooter? = null,
     val source: McpWidgetSource = McpWidgetSource(),
     val refreshMinutes: Int = 30,
+    /** Optional v1 presentation object. Legacy top-level fields remain supported. */
+    val presentation: WidgetPresentation? = null,
+    /** A safe solid background color in #RRGGBB or #AARRGGBB form. */
+    val background: String? = null,
+)
+
+@Serializable
+data class WidgetPresentation(
+    val template: String? = null,
+    val theme: String? = null,
+    val size: String? = null,
 )
 
 @Serializable
@@ -53,6 +64,7 @@ enum class McpWidgetErrorCode {
     UNKNOWN_SERVER,
     SERVER_DISABLED,
     SERVER_DISCONNECTED,
+    OAUTH_NOT_AUTHORIZED,
     UNKNOWN_TOOL,
     TOOL_DISABLED,
     TOOL_REQUIRES_APPROVAL,
@@ -92,6 +104,7 @@ data class McpWidgetRenderState(
     val template: String = "metric",
     val theme: String = "night",
     val size: String = "4x2",
+    val background: String? = null,
 )
 
 data class RenderedWidgetMetric(val label: String, val value: String, val unit: String)
@@ -121,6 +134,7 @@ data class McpWidgetRenderSnapshot(
     val template: String = "metric",
     val theme: String = "night",
     val size: String = "4x2",
+    val background: String? = null,
 )
 
 @Serializable
@@ -144,7 +158,12 @@ data class McpWidgetPendingBinding(
     val config: McpWidgetConfig,
     val tool: McpWidgetToolInfo,
     val nonce: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long = createdAt + PENDING_BINDING_TTL_MS,
+    val fallbackAppWidgetId: Int? = null,
 )
+
+const val PENDING_BINDING_TTL_MS = 10 * 60 * 1000L
 
 fun McpWidgetRenderState.toSnapshot() = McpWidgetRenderSnapshot(
     title = title,
@@ -158,6 +177,7 @@ fun McpWidgetRenderState.toSnapshot() = McpWidgetRenderSnapshot(
     template = template,
     theme = theme,
     size = size,
+    background = background,
 )
 
 fun McpWidgetRenderSnapshot.toRenderState() = McpWidgetRenderState(
@@ -172,4 +192,5 @@ fun McpWidgetRenderSnapshot.toRenderState() = McpWidgetRenderState(
     template = template,
     theme = theme,
     size = size,
+    background = background,
 )

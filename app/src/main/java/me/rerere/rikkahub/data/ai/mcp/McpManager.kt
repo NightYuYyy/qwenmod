@@ -128,6 +128,13 @@ class McpManager(
     /** R38：只有连接且首次工具同步成功后才对外可见，用于可用性过滤和 unavailable_tool 分类。 */
     fun isServerConnected(serverId: Uuid): Boolean = sessionRegistry.isConnected(serverId)
 
+    /** Gives background consumers the same bounded recovery path used before chat tool calls. */
+    suspend fun ensureServerConnected(serverId: Uuid): McpStatus {
+        if (isServerConnected(serverId)) return McpStatus.Connected
+        sessionRegistry.recoverDisconnected(listOf(serverId))
+        return syncingStatus.value[serverId] ?: McpStatus.Idle
+    }
+
     fun getStatus(config: McpServerConfig): Flow<McpStatus> = sessionRegistry.getStatus(config.id)
 
     /** 每轮对话盘点工具前调用，让助手启用但已断开的服务器重连，见 [McpSessionRegistry.recoverDisconnected] */

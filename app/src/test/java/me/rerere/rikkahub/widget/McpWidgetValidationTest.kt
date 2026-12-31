@@ -35,21 +35,19 @@ class McpWidgetValidationTest {
         assertTrue(result.errors.any { it.contains("unsafe") })
     }
 
-    @Test fun `fails closed when read only metadata is absent or unsafe`() {
+    @Test fun `requires trusted read only metadata without scanning prose`() {
         assertFalse(McpWidgetValidator.validate(config(), McpWidgetToolInfo(server, true)).valid)
-        listOf("delete_record", "update_record", "send_message").forEach { name ->
-            assertFalse(
-                McpWidgetValidator.validate(
-                    config(),
-                    McpWidgetToolInfo(server, true, name = name, readOnly = true),
-                ).valid,
-            )
-        }
-        assertFalse(
+        assertTrue(
             McpWidgetValidator.validate(
                 config(),
-                McpWidgetToolInfo(server, true, name = "update_status", readOnly = true),
-            ).valid,
+                McpWidgetToolInfo(
+                    server,
+                    true,
+                    name = "update_status",
+                    description = "Updates output settings for display",
+                    readOnly = true,
+                ),
+            ).valid
         )
         assertFalse(
             McpWidgetValidator.validate(
@@ -102,10 +100,38 @@ class McpWidgetValidationTest {
         assertEquals("Summary ready", renderedDigest.body)
     }
 
+    @Test fun `honors explicit presentation and background`() {
+        val configured = config().copy(
+            presentation = WidgetPresentation(template = "status", theme = "light", size = "2x2"),
+            background = "#ffeecc",
+            hero = null,
+            metrics = emptyList(),
+            body = "State: {{state}}",
+        )
+        val validation = McpWidgetValidator.validate(configured, McpWidgetToolInfo(server, true, readOnly = true))
+        assertTrue(validation.valid)
+        val rendered = renderMcpWidget(
+            configured,
+            McpWidgetResult.Json(Json.parseToJsonElement("""{"state":"ok"}""").jsonObject),
+            now = 12,
+        ).getOrThrow()
+        assertEquals("status", rendered.template)
+        assertEquals("#ffeecc", rendered.background)
+        assertEquals(12L, rendered.updatedAt ?: -1L)
+    }
+
     @Test fun `parses JSON and safely truncates plain text`() {
         val json = parseMcpWidgetResult(listOf(UIMessagePart.Text("""{"ok":true}""")))
         assertTrue(json is McpWidgetResult.Json)
         val plain = parseMcpWidgetResult(listOf(UIMessagePart.Text("plain")))
         assertTrue(plain is McpWidgetResult.PlainText)
+    }
+
+    @Test fun `groups equivalent bindings for one refresh call`() {
+        val same = config()
+        val differentPresentation = same.copy(theme = "light")
+        val groups = groupMcpWidgetBindings(mapOf(1 to same, 2 to same, 3 to differentPresentation))
+        assertEquals(2, groups.size)
+        assertEquals(2, groups.first { it.any { pair -> pair.first == 1 } }.size)
     }
 }

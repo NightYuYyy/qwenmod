@@ -293,6 +293,12 @@
         android:name="android.appwidget.provider"
         android:resource="@xml/mcp_widget_info" />
     </receiver>
+    <receiver
+      android:name=".widget.McpWidgetActionReceiver"
+      android:exported="false" />
+    <receiver
+      android:name=".widget.McpWidgetPinReceiver"
+      android:exported="false" />
 
     <!-- MOD r14: 23:30 催睡检查（一次性精确闹钟，到点只判断一次） -->
     <receiver

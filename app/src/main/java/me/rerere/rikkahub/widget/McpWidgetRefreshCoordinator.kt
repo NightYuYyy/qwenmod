@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
+import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpManager
@@ -14,6 +15,11 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 data class McpWidgetRefreshOutcome(val widgetId: Int, val snapshot: McpWidgetSnapshot)
+
+internal fun groupMcpWidgetBindings(bindings: Map<Int, McpWidgetConfig>): List<List<Pair<Int, McpWidgetConfig>>> =
+    bindings.entries.groupBy { JsonInstant.encodeToString(it.value) }.values.map { entries ->
+        entries.map { it.key to it.value }
+    }
 
 private const val MCP_WIDGET_CALL_TIMEOUT_MS = 30_000L
 
@@ -40,7 +46,24 @@ class McpWidgetRefreshCoordinator(
 
     suspend fun refreshAll(now: Long = System.currentTimeMillis()): List<McpWidgetRefreshOutcome> {
         val bindings = store.bindings()
-        return bindings.keys.map { refreshWidget(it, now) }
+        return groupMcpWidgetBindings(bindings).flatMap { entries ->
+            val config = entries.first().second
+            val refreshed = refreshBinding(config, now)
+            entries.map { (widgetId, _) ->
+                val previous = store.getSnapshot(widgetId)
+                val snapshot = if (refreshed.status == McpWidgetSnapshotStatus.ERROR && previous?.render != null) {
+                    refreshed.copy(
+                        status = McpWidgetSnapshotStatus.STALE,
+                        render = previous.render,
+                        lastSuccessAt = previous.lastSuccessAt,
+                    )
+                } else {
+                    refreshed
+                }
+                store.saveSnapshot(widgetId, snapshot)
+                McpWidgetRefreshOutcome(widgetId, snapshot)
+            }
+        }
     }
 
     @OptIn(ExperimentalUuidApi::class)
@@ -74,7 +97,19 @@ class McpWidgetRefreshCoordinator(
             }
             return errorSnapshot(code, validation.errors.joinToString("; "))
         }
-        if (!mcpManager.isServerConnected(serverId)) return errorSnapshot(McpWidgetErrorCode.SERVER_DISCONNECTED, "MCP server is not connected")
+        if (server.commonOptions.oauth?.enabled == true && !server.commonOptions.oauth.isAuthorized) {
+            return errorSnapshot(McpWidgetErrorCode.OAUTH_NOT_AUTHORIZED, "MCP server requires OAuth authorization")
+        }
+        if (!mcpManager.isServerConnected(serverId)) {
+            val recovered = mcpManager.ensureServerConnected(serverId)
+            if (recovered is McpStatus.NeedsAuthorization ||
+                (server.commonOptions.oauth?.enabled == true && !server.commonOptions.oauth.isAuthorized)) {
+                return errorSnapshot(McpWidgetErrorCode.OAUTH_NOT_AUTHORIZED, "MCP server requires OAuth authorization")
+            }
+            if (!mcpManager.isServerConnected(serverId)) {
+                return errorSnapshot(McpWidgetErrorCode.SERVER_DISCONNECTED, "MCP server is not connected")
+            }
+        }
 
         // Presentation and binding fields are part of the key. Two widgets may query
         // the same tool with different templates, paths, themes, or sizes.
@@ -105,6 +140,7 @@ class McpWidgetRefreshCoordinator(
             deferred.complete(snapshot)
             return snapshot
         } catch (error: CancellationException) {
+            deferred.completeExceptionally(error)
             throw error
         } catch (error: Throwable) {
             val snapshot = errorSnapshot(McpWidgetErrorCode.MCP_ERROR, error.message ?: "MCP call failed")

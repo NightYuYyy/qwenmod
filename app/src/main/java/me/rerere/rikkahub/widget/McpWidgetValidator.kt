@@ -16,15 +16,21 @@ object McpWidgetValidator {
     private val placeholder = Regex("\\{\\{([^{}]+)}}")
     private val unsafeText =
         Regex("(?i)(<\\s*script|javascript:|data:text/html|<\\s*(iframe|object|embed)|eval\\s*\\(|function\\s*\\()")
-    private val unsafeToolName =
-        Regex("(?i)(write|create|update|delete|remove|set|execute|run|publish|send|post|put|patch)")
+    private val color = Regex("^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
 
     fun validate(config: McpWidgetConfig, tool: McpWidgetToolInfo? = null): McpWidgetValidation {
         val errors = mutableListOf<String>()
         if (config.schema != MCP_WIDGET_SCHEMA) errors += "unknown schema"
-        if (config.template !in templates) errors += "unknown template"
-        if (config.theme !in setOf("night", "light", "system")) errors += "unsupported theme"
-        if (config.size !in sizes) errors += "unsupported size"
+        val presentation = config.presentation
+        val template = presentation?.template ?: config.template
+        val theme = presentation?.theme ?: config.theme
+        val size = presentation?.size ?: config.size
+        if (template !in templates) errors += "unknown template"
+        if (theme !in setOf("night", "light", "system")) errors += "unsupported theme"
+        if (size !in sizes) errors += "unsupported size"
+        if (config.background != null && !color.matches(config.background)) {
+            errors += "background must be a #RRGGBB or #AARRGGBB color"
+        }
         if (config.refreshMinutes !in MCP_WIDGET_MIN_REFRESH_MINUTES..MCP_WIDGET_MAX_REFRESH_MINUTES) {
             errors +=
                 "refreshMinutes must be between $MCP_WIDGET_MIN_REFRESH_MINUTES and $MCP_WIDGET_MAX_REFRESH_MINUTES"
@@ -34,9 +40,9 @@ object McpWidgetValidator {
         }
         validateText(config.header.title, "header.title", errors)
         if (config.metrics.size > 4) errors += "at most four metrics are allowed"
-        if (config.template == "metric" && config.hero == null) errors += "metric template requires hero"
-        if (config.template == "status" && config.body.isNullOrBlank()) errors += "status template requires body"
-        if (config.template == "digest" && config.body.isNullOrBlank()) errors += "digest template requires body"
+        if (template == "metric" && config.hero == null) errors += "metric template requires hero"
+        if (template == "status" && config.body.isNullOrBlank()) errors += "status template requires body"
+        if (template == "digest" && config.body.isNullOrBlank()) errors += "digest template requires body"
         config.hero?.let { validateMetric(it, "hero", errors) }
         config.metrics.forEachIndexed { index, metric -> validateMetric(metric, "metrics[$index]", errors) }
         config.body?.let { validateBindingText(it, "body", errors) }
@@ -55,11 +61,9 @@ object McpWidgetValidator {
             if (!tool.enabled || !tool.serverEnabled) errors += "MCP server is disabled"
             if (!tool.toolEnabled) errors += "MCP tool is disabled"
             if (tool.needsApproval) errors += "MCP tool requires approval"
-            // readOnly comes from MCP ToolAnnotations.readOnlyHint. Names and descriptions
-            // provide defense in depth and can never grant access by themselves.
-            if (!tool.readOnly ||
-                unsafeToolName.containsMatchIn(tool.name.ifBlank { source.toolName }) ||
-                unsafeToolName.containsMatchIn(tool.description.orEmpty())) {
+            // readOnly is copied from MCP ToolAnnotations.readOnlyHint. Tool names and
+            // descriptions are untrusted prose and must never grant or revoke admission.
+            if (!tool.readOnly) {
                 errors += "MCP tool is not read-only"
             }
         }

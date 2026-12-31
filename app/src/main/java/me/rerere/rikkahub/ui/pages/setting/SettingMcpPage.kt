@@ -105,6 +105,11 @@ fun SettingMcpPage(vm: SettingVM = koinViewModel()) {
                 },
                 actions = {
                     IconButton(
+                        onClick = { navController.navigate(Screen.McpWidget) },
+                    ) {
+                        Icon(HugeIcons.McpServer, "MCP widgets")
+                    }
+                    IconButton(
                         onClick = {
                             showImportDialog = true
                         }
