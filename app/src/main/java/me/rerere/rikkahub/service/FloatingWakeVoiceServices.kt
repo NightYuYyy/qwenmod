@@ -454,6 +454,10 @@ private class FloatingWakeVoiceSession(context: Context) : VoiceInteractionSessi
                         ?.onVoiceSessionMinimizedChanged(wakeToken, minimized)
                 }
             },
+            onSystemAudibleChanged = { audible ->
+                KoinJavaComponent.getKoin().getOrNull<AssistantOverlayCoordinator>()
+                    ?.onVoiceSessionAudibilityChanged(wakeToken, audible)
+            },
             onTouchableBoundsChanged = { bounds ->
                 // Rotation may move a hidden orb. Only the published region is suppressed.
                 if (touchable != bounds) {

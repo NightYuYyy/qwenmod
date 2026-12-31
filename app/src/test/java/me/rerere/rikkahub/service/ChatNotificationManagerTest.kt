@@ -93,4 +93,19 @@ class ChatNotificationManagerTest {
         status.clear(a)
         assertEquals(null, status.conversationId.value)
     }
+
+    @Test
+    fun silentCompletionRemainsPostedWhenItsOverlayBinds() = runTest {
+        val coordinator = AssistantOverlayCoordinator()
+        val token = Any()
+        val conversation = Uuid.fromLongs(0, 3)
+        val cancelled = mutableListOf<Int>()
+        val notifications = ChatNotificationOwners { cancelled += it }
+        backgroundScope.launch { notifications.observeBindings(coordinator) }
+        notifications.postCompleted(conversation, silent = true) { true }
+        coordinator.onVoiceSessionShown(token)
+        coordinator.onVoiceSessionConversationBound(token, conversation)
+        testScheduler.runCurrent()
+        assertEquals(emptyList<Int>(), cancelled)
+    }
 }

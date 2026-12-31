@@ -134,6 +134,7 @@ internal fun GeminiAssistantOverlay(
     onTouchableBoundsChanged: (List<IntRect>) -> Unit,
     displayCommand: WakeDisplayCommand?,
     onMinimizedChanged: (Boolean) -> Unit = {},
+    onSystemAudibleChanged: (Boolean) -> Unit = {},
 ) {
     // Apply the latest command in this frame, not in a coroutine after rendering the card.
     var minimized by rememberSaveable(displayCommand) { mutableStateOf(displayCommand?.minimized == true) }
@@ -143,6 +144,11 @@ internal fun GeminiAssistantOverlay(
     val tts = rememberCustomTtsState()
     val speaking by tts.isSpeaking.collectAsStateWithLifecycle()
     val ttsError by tts.error.collectAsStateWithLifecycle()
+    LaunchedEffect(ttsError) {
+        // A visible overlay remains a reachable visual route. Only a verified playback failure
+        // revokes the audibility bit used by the notification policy.
+        onSystemAudibleChanged(ttsError == null)
+    }
     val view = LocalView.current
     val keepScreenOn = state.keepScreenOn(readingAloud = speaking)
     DisposableEffect(view, keepScreenOn) {

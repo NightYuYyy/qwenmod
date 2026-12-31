@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID
+import me.rerere.rikkahub.CHAT_COMPLETED_SILENT_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -49,6 +50,7 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
     private val liveUpdateLastSentAt = mutableMapOf<Uuid, Long>()
     private var liveUpdateOwner: Uuid? = null
     private var lastCompletedNotificationConversationId: Uuid? = null
+    private var lastCompletedNotificationSilent = false
 
     fun postLiveUpdate(conversationId: Uuid, now: Long, post: () -> Boolean) {
         val lastSentAt = liveUpdateLastSentAt[conversationId]
@@ -67,8 +69,11 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
         return posted
     }
 
-    fun postCompleted(conversationId: Uuid, post: () -> Boolean) {
-        if (post()) lastCompletedNotificationConversationId = conversationId
+    fun postCompleted(conversationId: Uuid, silent: Boolean = false, post: () -> Boolean) {
+        if (post()) {
+            lastCompletedNotificationConversationId = conversationId
+            lastCompletedNotificationSilent = silent
+        }
     }
 
     fun cancelLiveUpdateNotification(conversationId: Uuid) {
@@ -92,8 +97,9 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
             if (boundId == null) return@collect
             // 悬浮球/悬浮小窗开始对话时，Live Update 仍要跟随生成进度展示在流体云/胶囊上；
             // 只有“生成完成”通知在打开对应会话后需要清掉。
-            if (lastCompletedNotificationConversationId == boundId) {
+            if (lastCompletedNotificationConversationId == boundId && !lastCompletedNotificationSilent) {
                 lastCompletedNotificationConversationId = null
+                lastCompletedNotificationSilent = false
                 cancel(COMPLETED_NOTIFICATION_ID)
             }
         }
@@ -272,12 +278,24 @@ class ChatNotificationManager(
     }
 
     private fun maybePostCompletedNotification(event: AppEvent.ChatGenerationEnded) {
-        if (overlayCoordinator.isHostedInAssistantOverlay(event.conversationId)) return
         val contentPreview = event.contentPreview ?: return
         if (isForeground.value) return
         if (!settingsStore.settingsFlow.value.displaySetting.enableNotificationOnMessageGeneration) return
-        notifications.postCompleted(event.conversationId) {
-            sendGenerationDoneNotification(event.conversationId, event.senderName, contentPreview)
+        val snapshot = overlayCoordinator.notificationPresence.value
+        val presence = snapshot.toPolicyPresence()
+        val sameConversation = presence.conversationId == event.conversationId
+        val silence = if (overlayCoordinator.isCurrentPresence(snapshot)) {
+            NotificationSilencePolicy(
+                kind = NotificationKind.COMPLETION,
+                presence = presence,
+                systemAudible = snapshot.systemAudible,
+                sameConversation = sameConversation,
+            )
+        } else {
+            NotificationSilence.NORMAL
+        }
+        notifications.postCompleted(event.conversationId, silent = silence == NotificationSilence.SILENT) {
+            sendGenerationDoneNotification(event.conversationId, event.senderName, contentPreview, silence)
         }
     }
 
@@ -295,16 +313,18 @@ class ChatNotificationManager(
     private fun sendGenerationDoneNotification(
         conversationId: Uuid,
         senderName: String,
-        contentPreview: String
+        contentPreview: String,
+        silence: NotificationSilence,
     ): Boolean {
+        val silent = silence == NotificationSilence.SILENT
         return context.sendNotification(
-            channelId = CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,
+            channelId = if (silent) CHAT_COMPLETED_SILENT_NOTIFICATION_CHANNEL_ID else CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID,
             notificationId = COMPLETED_NOTIFICATION_ID
         ) {
             title = senderName
             content = contentPreview
             autoCancel = true
-            useDefaults = true
+            useDefaults = !silent
             category = NotificationCompat.CATEGORY_MESSAGE
             contentIntent = getPendingIntent(context, conversationId, preferFloatingPanel = false)
         }

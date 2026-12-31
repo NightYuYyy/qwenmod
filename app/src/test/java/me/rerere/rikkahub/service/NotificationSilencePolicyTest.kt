@@ -1,0 +1,115 @@
+package me.rerere.rikkahub.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.uuid.Uuid
+
+class NotificationSilencePolicyTest {
+    private val conversation = Uuid.fromLongs(0L, 1L)
+    private val otherConversation = Uuid.fromLongs(0L, 2L)
+    private val reachable = NotificationPresence(
+        conversationId = conversation,
+        revision = 7L,
+        timestampMillis = 100L,
+        reachable = true,
+    )
+    private val unreachable = reachable.copy(reachable = false)
+
+    @Test
+    fun reachableCompletionInTheSameConversationIsSilent() {
+        assertEquals(
+            NotificationSilence.SILENT,
+            NotificationSilencePolicy(NotificationKind.COMPLETION, reachable, true, sameConversation = true),
+        )
+    }
+
+    @Test
+    fun unreachableCompletionStaysNormal() {
+        assertEquals(
+            NotificationSilence.NORMAL,
+            NotificationSilencePolicy(NotificationKind.COMPLETION, unreachable, true, sameConversation = true),
+        )
+        assertEquals(
+            NotificationSilence.NORMAL,
+            NotificationSilencePolicy(NotificationKind.COMPLETION, reachable, false, sameConversation = true),
+        )
+    }
+
+    @Test
+    fun differentConversationCompletionStaysNormal() {
+        val presence = reachable.copy(conversationId = otherConversation)
+        assertEquals(
+            NotificationSilence.NORMAL,
+            NotificationSilencePolicy(NotificationKind.COMPLETION, presence, true, sameConversation = false),
+        )
+    }
+
+    @Test
+    fun errorsApprovalsAndTestsAreAlwaysLoud() {
+        listOf(NotificationKind.ERROR, NotificationKind.APPROVAL, NotificationKind.TEST).forEach { kind ->
+            assertEquals(
+                kind.name,
+                NotificationSilence.LOUD,
+                NotificationSilencePolicy(kind, reachable, true, sameConversation = true),
+            )
+            assertEquals(
+                kind.name,
+                NotificationSilence.LOUD,
+                NotificationSilencePolicy(kind, unreachable, false, sameConversation = false),
+            )
+        }
+    }
+
+    @Test
+    fun issueMatrixCoversReachabilityKindAndConversationIsolation() {
+        val kinds = listOf(
+            NotificationKind.COMPLETION,
+            NotificationKind.ERROR,
+            NotificationKind.APPROVAL,
+            NotificationKind.TEST,
+        )
+        listOf(true, false).forEach { isReachable ->
+            listOf(true, false).forEach { sameConversation ->
+                kinds.forEach { kind ->
+                    val result = NotificationSilencePolicy(
+                        kind = kind,
+                        presence = reachable.copy(reachable = isReachable),
+                        systemAudible = true,
+                        sameConversation = sameConversation,
+                    )
+                    val expected = when {
+                        kind != NotificationKind.COMPLETION -> NotificationSilence.LOUD
+                        isReachable && sameConversation -> NotificationSilence.SILENT
+                        else -> NotificationSilence.NORMAL
+                    }
+                    assertEquals("$kind reachable=$isReachable same=$sameConversation", expected, result)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun presenceSnapshotRevisionRejectsStaleConversationState() {
+        var now = 10L
+        val coordinator = AssistantOverlayCoordinator { now }
+        val token = Any()
+        coordinator.onVoiceSessionShown(token)
+        coordinator.onVoiceSessionConversationBound(token, conversation)
+        val old = coordinator.notificationPresence.value
+        coordinator.onVoiceSessionConversationBound(token, otherConversation)
+        val current = coordinator.notificationPresence.value
+
+        assertFalse(coordinator.isCurrentPresence(old))
+        assertTrue(coordinator.isCurrentPresence(current))
+        assertTrue(current.revision > old.revision)
+        assertTrue(current.timestampMillis >= old.timestampMillis)
+
+        now = 20L
+        coordinator.onVoiceSessionHidden(token)
+        assertFalse(coordinator.notificationPresence.value.reachable)
+        assertTrue(coordinator.notificationPresence.value.revision > current.revision)
+    }
+}
+
