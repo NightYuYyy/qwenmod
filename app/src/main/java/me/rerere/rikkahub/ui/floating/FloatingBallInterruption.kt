@@ -198,7 +198,9 @@ internal class FloatingBallGestureArbiter(
 
     fun modeChanged(currentMode: FloatingBallExecutionMode): Effect {
         val locked = target ?: return Effect.None
-        if (phase == FloatingBallPhase.ARMED || phase == FloatingBallPhase.RECORDING || phase == FloatingBallPhase.TRANSCRIBING || phase == FloatingBallPhase.CONFIRMING) {
+        if (phase == FloatingBallPhase.ARMED || phase == FloatingBallPhase.RECORDING ||
+            phase == FloatingBallPhase.TRANSCRIBING ||
+            phase == FloatingBallPhase.CONFIRMING) {
             // A task finishing is allowed to leave a confirmed utterance queued. A switch to the
             // other execution screen invalidates the gesture and its old transcript.
             if (currentMode != FloatingBallExecutionMode.NONE && currentMode != locked.mode) {
@@ -346,7 +348,8 @@ internal class FloatingBallInterruptionController(
 
     private fun startRecording(target: FloatingBallTarget) {
         if (recorder != null || transcribeJob?.isActive == true) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
             show(R.string.floating_ball_mic_permission)
             arbiter.confirmCancelled()
             mutableState.value = FloatingBallInteractionState()

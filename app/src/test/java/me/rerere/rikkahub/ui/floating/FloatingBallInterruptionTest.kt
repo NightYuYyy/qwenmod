@@ -27,8 +27,14 @@ class FloatingBallInterruptionTest {
     fun longPressLocksTargetAndCancelsOnScreenSwitch() {
         val arbiter = FloatingBallGestureArbiter()
         arbiter.press(virtual)
-        assertEquals(FloatingBallGestureArbiter.Effect.Record(virtual), arbiter.longPress(FloatingBallExecutionMode.VIRTUAL_SCREEN))
-        assertEquals(FloatingBallGestureArbiter.Effect.CancelRecording, arbiter.modeChanged(FloatingBallExecutionMode.MAIN_SCREEN))
+        assertEquals(
+            FloatingBallGestureArbiter.Effect.Record(virtual),
+            arbiter.longPress(FloatingBallExecutionMode.VIRTUAL_SCREEN)
+        )
+        assertEquals(
+            FloatingBallGestureArbiter.Effect.CancelRecording,
+            arbiter.modeChanged(FloatingBallExecutionMode.MAIN_SCREEN)
+        )
         assertEquals(FloatingBallGestureArbiter.Effect.None, arbiter.release())
     }
 
@@ -36,7 +42,10 @@ class FloatingBallInterruptionTest {
     fun mainScreenLongPressStopsOnceAndNeverRecords() {
         val arbiter = FloatingBallGestureArbiter()
         arbiter.press(main)
-        assertEquals(FloatingBallGestureArbiter.Effect.Stop(main), arbiter.longPress(FloatingBallExecutionMode.MAIN_SCREEN))
+        assertEquals(
+            FloatingBallGestureArbiter.Effect.Stop(main),
+            arbiter.longPress(FloatingBallExecutionMode.MAIN_SCREEN)
+        )
         assertEquals(FloatingBallGestureArbiter.Effect.None, arbiter.longPress(FloatingBallExecutionMode.MAIN_SCREEN))
         assertTrue(arbiter.release() == FloatingBallGestureArbiter.Effect.None)
     }
