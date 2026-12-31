@@ -85,7 +85,9 @@ class WorkspaceFileReferencesTest {
                 toolCallId = "2",
                 toolName = "workspace_shell",
                 input = "{}",
-                output = listOf(UIMessagePart.Text("wrote /workspace/other.xlsx and $file /home/test/project/remote.pdf")),
+                output = listOf(
+                    UIMessagePart.Text("wrote /workspace/other.xlsx and $file /home/test/project/remote.pdf")
+                ),
             ),
         )
         assertEquals(

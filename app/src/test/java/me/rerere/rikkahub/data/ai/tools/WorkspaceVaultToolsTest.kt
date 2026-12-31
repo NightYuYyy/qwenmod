@@ -33,8 +33,8 @@ import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.workspace.RootfsInstaller
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceManager
-import me.rerere.workspace.WorkspaceType
 import me.rerere.workspace.WorkspaceShellStatus
+import me.rerere.workspace.WorkspaceType
 import me.rerere.workspace.ssh.SshConnectionPool
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -161,19 +161,24 @@ class WorkspaceVaultToolsTest {
 
     @Test
     fun workspaceDeliveryRechecksDeletedFilesAndAcceptsEmptyFiles() = runTest {
+        // Test /workspace independently of the vault fixture's host-specific bind mount.
+        val id = "ws-delivery"
+        manager.ensureWorkspace(id)
+        dao.upsert(WorkspaceEntity(id = id, name = "Delivery", root = id, createdAt = 1L, updatedAt = 1L))
+        assertEquals("/workspace", repository.layout(id)?.workspaceDir)
         val delivery = WorkspaceFileDelivery(repository)
         val reference = WorkspaceFileReference("/workspace/a+b%20.txt", WorkspaceFileReference.Source.TOOL)
-        val file = File(manager.filesDir(workspaceId), "a+b%20.txt")
-        assertNull(delivery.inspect(workspaceId, reference))
+        val file = File(manager.filesDir(id), "a+b%20.txt")
+        assertNull(delivery.inspect(id, reference))
         file.writeText("")
-        assertEquals(0L, delivery.inspect(workspaceId, reference)?.sizeBytes)
+        assertEquals(0L, delivery.inspect(id, reference)?.sizeBytes)
         file.writeText("ready")
         val output = ByteArrayOutputStream()
-        delivery.writeTo(workspaceId, reference, output)
+        delivery.writeTo(id, reference, output)
         assertEquals("ready", output.toString(Charsets.UTF_8.name()))
         assertTrue(file.delete())
-        assertNull(delivery.inspect(workspaceId, reference))
-        val failure = runCatching { delivery.writeTo(workspaceId, reference, output) }.exceptionOrNull()
+        assertNull(delivery.inspect(id, reference))
+        val failure = runCatching { delivery.writeTo(id, reference, output) }.exceptionOrNull()
         assertTrue(failure is FileNotFoundException)
         assertEquals(WorkspaceFileDelivery.UNAVAILABLE, failure?.message)
         assertEquals("ready", output.toString(Charsets.UTF_8.name()))
@@ -363,13 +368,14 @@ class WorkspaceVaultToolsTest {
                 error("Local Markdown must not use the direct backend writer")
             }
             assertEquals("# Local", manager.filesDir(local.root).resolve(path).readText())
-            val saved = saveWorkspaceEditorText(repository, ssh.id, path, "# Remote") { id, target, content, overwrite ->
-                assertEquals(ssh.id, id)
-                assertEquals(path, target)
-                assertEquals("# Remote", content)
-                assertTrue(overwrite)
-                WorkspaceFileEntry(target, target.substringAfterLast('/'), false, content.length.toLong(), 0L)
-            }
+            val saved =
+                saveWorkspaceEditorText(repository, ssh.id, path, "# Remote") { id, target, content, overwrite ->
+                    assertEquals(ssh.id, id)
+                    assertEquals(path, target)
+                    assertEquals("# Remote", content)
+                    assertTrue(overwrite)
+                    WorkspaceFileEntry(target, target.substringAfterLast('/'), false, content.length.toLong(), 0L)
+                }
             assertEquals(path, saved.path)
             assertFalse(manager.filesDir(ssh.root).exists())
         }
@@ -390,7 +396,12 @@ class WorkspaceVaultToolsTest {
             dir.register(watcher, ENTRY_CREATE)
             val caller = Thread.currentThread()
             var stagedOffCaller = false
-            writeLocalWorkspaceAreaMarkdownAtomically(repository, workspaceId, "note.md", text = "# 新笔记") { file, bytes ->
+            writeLocalWorkspaceAreaMarkdownAtomically(
+                repository,
+                workspaceId,
+                "note.md",
+                text = "# 新笔记"
+            ) { file, bytes ->
                 stagedOffCaller = Thread.currentThread() !== caller
                 defaultAtomicStageWriter(file, bytes)
             }

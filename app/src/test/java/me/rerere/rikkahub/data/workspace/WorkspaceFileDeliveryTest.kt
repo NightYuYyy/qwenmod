@@ -81,7 +81,7 @@ class WorkspaceFileDeliveryTest {
             lateinit var delivery: Job
             val message = launch {
                 delivery = appScope.launchWorkspaceDelivery(onFailure = { throw it }) {
-                    WorkspaceFileDelivery.provideFile(info, null, cache, { it }) { output ->
+                    WorkspaceFileDelivery.provideFile(info, null, cache, { assertEquals(2L, it.length()) }) { output ->
                         output.write(1)
                         started.complete(Unit)
                         resume.await()
