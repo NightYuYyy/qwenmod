@@ -47,6 +47,30 @@ class MessageQuoteTest {
     }
 
     @Test
+    fun `anchor merges all text parts and remains eligible for template transformation`() {
+        val quote = MessageQuote(Uuid.random(), quotedText = "answer")
+        val user = UIMessage(
+            role = MessageRole.USER,
+            parts = listOf(
+                UIMessagePart.Text("first"),
+                UIMessagePart.Image("file:///image.png"),
+                UIMessagePart.Text("second"),
+            ),
+            quote = quote,
+        )
+
+        val anchored = user.withQuoteAnchor()
+        val textParts = anchored.parts.filterIsInstance<UIMessagePart.Text>()
+
+        assertFalse(anchored.isSynthetic)
+        assertEquals(1, textParts.size)
+        assertEquals(1, anchored.parts.count { it is UIMessagePart.Image })
+        assertEquals(null, anchored.quote)
+        assertEquals(1, textParts.single().text.windowed("first".length).count { it == "first" })
+        assertEquals(1, textParts.single().text.windowed("second".length).count { it == "second" })
+    }
+
+    @Test
     fun `paragraph index is stable in prompt anchor`() {
         val quote = MessageQuote(Uuid.random(), paragraphIndex = 2, quotedText = "line one\nline two")
         assertTrue(quote.anchorText("ask").contains("paragraph 3"))

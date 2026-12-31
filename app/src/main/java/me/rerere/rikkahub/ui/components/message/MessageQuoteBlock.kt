@@ -25,7 +25,7 @@ internal fun MessageQuoteBlock(
         color = MaterialTheme.colorScheme.secondaryContainer,
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxWidth(0.88f)
             .clip(MaterialTheme.shapes.medium)
             .clickable(onClick = onClick),
     ) {

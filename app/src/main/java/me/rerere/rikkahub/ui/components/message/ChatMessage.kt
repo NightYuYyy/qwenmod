@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -221,6 +222,8 @@ fun ChatMessage(
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
                 quote = message.quote,
                 onQuoteClick = onQuoteClick,
+                sourceMessageId = message.id,
+                onQuote = onQuote?.takeIf { quoteEnabled },
             )
 
             message.translation?.let { translation ->
@@ -283,8 +286,10 @@ fun ChatMessage(
             onSelectAndCopy = {
                 showSelectCopySheet = true
             },
-            onQuote = if (message.role == MessageRole.ASSISTANT && onQuote != null) {
-                { onQuote(MessageQuote(sourceMessageId = message.id, quotedText = message.toText())) }
+            // Assistant quote entry is attached to each rendered bubble below. Keep only the
+            // disabled action for an unavailable source so the reason remains discoverable.
+            onQuote = if (message.role == MessageRole.ASSISTANT && !quoteEnabled && quoteDisabledReason != null) {
+                {}
             } else null,
             quoteEnabled = quoteEnabled,
             quoteDisabledReason = quoteDisabledReason,
@@ -338,6 +343,8 @@ private fun MessagePartsBlock(
     onUserMessageClick: (() -> Unit)? = null,
     quote: MessageQuote? = null,
     onQuoteClick: (Uuid) -> Unit = {},
+    sourceMessageId: Uuid,
+    onQuote: ((MessageQuote) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val navController = LocalNavController.current
@@ -541,25 +548,40 @@ private fun MessagePartsBlock(
                                             role = role,
                                             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
                                             modifier = if (hasInlinePreview) Modifier else Modifier.animateContentSize(),
+                                            onLongClick = onQuote?.let {
+                                                {
+                                                    it(
+                                                        assistantBubbleQuote(
+                                                            sourceMessageId = sourceMessageId,
+                                                            snapshot = MarkdownParagraphSnapshot(
+                                                                index = 0,
+                                                                text = processedContent,
+                                                                sourcePartIndex = block.index,
+                                                            ),
+                                                            isPartial = streamingText,
+                                                        )
+                                                    )
+                                                }
+                                            },
                                         ) {
                                             cardContent()
                                         }
                                     } else {
                                         val splitByParagraph = settings.displaySetting.splitAssistantBubbleByParagraph
                                         // 拆成多个气泡只影响显示，消息本身还是一条
-                                        val paragraphs = remember(processedContent, splitByParagraph) {
-                                            if (splitByParagraph) {
-                                                splitMarkdownParagraphs(processedContent).ifEmpty { listOf(processedContent) }
-                                            } else {
-                                                listOf(processedContent)
-                                            }
+                                        val paragraphSnapshots = remember(processedContent, splitByParagraph, block.index) {
+                                            assistantBubbleParagraphSnapshots(
+                                                sourcePartIndex = block.index,
+                                                processedContent = processedContent,
+                                                splitByParagraph = splitByParagraph,
+                                            )
                                         }
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            paragraphs.fastForEachIndexed { index, paragraph ->
-                                                key(index) {
-                                                    val paragraphStreaming = streamingText && index == paragraphs.lastIndex
-                                                    val paragraphHasPreview = remember(paragraph) {
-                                                        containsInlinePreviewFence(paragraph)
+                                            paragraphSnapshots.fastForEachIndexed { index, snapshot ->
+                                                key(snapshot.sourcePartIndex to snapshot.index) {
+                                                    val paragraphStreaming = streamingText && index == paragraphSnapshots.lastIndex
+                                                    val paragraphHasPreview = remember(snapshot.text) {
+                                                        containsInlinePreviewFence(snapshot.text)
                                                     }
                                                     ChatMessageBubble(
                                                         role = role,
@@ -569,9 +591,20 @@ private fun MessagePartsBlock(
                                                         } else {
                                                             Modifier.animateContentSize()
                                                         },
+                                                        onLongClick = onQuote?.let {
+                                                            {
+                                                                it(
+                                                                    assistantBubbleQuote(
+                                                                        sourceMessageId = sourceMessageId,
+                                                                        snapshot = snapshot,
+                                                                        isPartial = paragraphStreaming,
+                                                                    )
+                                                                )
+                                                            }
+                                                        },
                                                     ) {
                                                         MarkdownBlock(
-                                                            content = paragraph,
+                                                            content = snapshot.text,
                                                             streaming = paragraphStreaming,
                                                             onClickCitation = handleClickCitation,
                                                         )
@@ -735,6 +768,7 @@ private fun ChatMessageBubble(
     color: Color,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -751,7 +785,14 @@ private fun ChatMessageBubble(
             .clipDrawing(shape)
             .background(color)
             .then(
-                if (onClick != null) {
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = ripple(),
+                        onClick = onClick ?: {},
+                        onLongClick = onLongClick,
+                    )
+                } else if (onClick != null) {
                     Modifier.clickable(interactionSource = interactionSource, indication = ripple(), onClick = onClick)
                 } else {
                     Modifier

@@ -124,6 +124,21 @@ class ChatInputStateTest {
     }
 
     @Test
+    fun `quote-only draft is non-empty and survives restore`() {
+        val quote = MessageQuote(Uuid.random(), paragraphIndex = 1, quotedText = "quoted only")
+        val state = ChatInputState().apply { updateQuote(quote) }
+
+        assertFalse(state.isEmpty())
+        assertFalse(state.toDraft().isEmpty())
+
+        val restored = ChatInputState().apply {
+            restoreDraft(JsonInstant.decodeFromString<ChatDraft>(JsonInstant.encodeToString(state.toDraft())))
+        }
+        assertEquals(quote, restored.quote)
+        assertFalse(restored.isEmpty())
+    }
+
+    @Test
     fun `draft of missing message keeps text and new attachments`() {
         val original = UIMessagePart.Image("file:///old.png")
         val added = UIMessagePart.Image("file:///new.png")

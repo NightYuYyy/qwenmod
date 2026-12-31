@@ -18,7 +18,7 @@ data class ChatDraft(
     val editingReasoning: String? = null,
     val quote: MessageQuote? = null,
 ) {
-    fun isEmpty(): Boolean = text.isBlank() && parts.isEmpty() && editingMessageId == null
+    fun isEmpty(): Boolean = text.isBlank() && parts.isEmpty() && editingMessageId == null && quote == null
 
     /** 草稿里新加的本地附件；编辑中原消息带的附件归会话所有，不算在内 */
     fun ownedFileUrls(): Set<String> = parts.localFileUrls() - editingParts.orEmpty().localFileUrls()

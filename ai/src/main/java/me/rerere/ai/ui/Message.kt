@@ -61,6 +61,10 @@ private fun String.truncateWithEllipsis(maxLength: Int): String {
 /** Returns the messages that can be sent to the model under the normal context policy. */
 fun List<UIMessage>.visibleContext(limit: Int): List<UIMessage> = limitContext(limit)
 
+/**
+ * V1 quote lookup stays inside the current conversation and follows its normal context window.
+ * Cross-conversation resolution and hard context isolation are intentionally outside this flow.
+ */
 fun MessageQuote.isVisibleIn(messages: List<UIMessage>, limit: Int): Boolean =
     messages.visibleContext(limit).any { it.id == sourceMessageId && it.role == MessageRole.ASSISTANT }
 
@@ -72,11 +76,17 @@ fun UIMessage.withQuoteAnchor(): UIMessage {
     val anchor = quote.anchorText(text)
     val firstText = parts.indexOfFirst { it is UIMessagePart.Text }
     val anchored = if (firstText >= 0) {
-        parts.toMutableList().also { it[firstText] = UIMessagePart.Text(anchor) }
+        buildList {
+            parts.forEachIndexed { index, part ->
+                if (part !is UIMessagePart.Text || index == firstText) {
+                    add(if (index == firstText) UIMessagePart.Text(anchor) else part)
+                }
+            }
+        }
     } else {
         listOf(UIMessagePart.Text(anchor)) + parts
     }
-    return copy(parts = anchored, quote = null, isSynthetic = true)
+    return copy(parts = anchored, quote = null)
 }
 
 @Serializable

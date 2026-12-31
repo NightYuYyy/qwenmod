@@ -3,9 +3,10 @@ package me.rerere.rikkahub.web.dto
 import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.ModelSnapshot
-import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationConfig
@@ -17,6 +18,7 @@ import me.rerere.rikkahub.service.InboxState
 @Serializable
 data class SendMessageRequest(
     val parts: List<UIMessagePart>,
+    val quote: MessageQuote? = null,
     // 新会话首条消息归入的文件夹；已存在的会话忽略
     val folderId: String? = null,
 )
@@ -45,7 +47,10 @@ data class ToolApprovalRequest(
 
 @Serializable
 data class EditMessageRequest(
-    val parts: List<UIMessagePart>
+    val parts: List<UIMessagePart>,
+    val quote: MessageQuote? = null,
+    /** Set this when an existing quote should be removed; omitted quote preserves it. */
+    val clearQuote: Boolean = false,
 )
 
 @Serializable

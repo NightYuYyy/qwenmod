@@ -2423,6 +2423,7 @@ class ChatService(
         messageId: Uuid,
         parts: List<UIMessagePart>,
         quote: MessageQuote? = null,
+        preserveQuote: Boolean = false,
     ) {
         if (parts.isEmptyInputMessage()) return
         val settings = settingsStore.awaitLoaded()
@@ -2431,7 +2432,8 @@ class ChatService(
             conversation.editMessage(
                 messageId,
                 parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)),
-                quote
+                quote,
+                preserveQuote,
             )
         }
     }

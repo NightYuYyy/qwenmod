@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -53,6 +54,37 @@ class ConversationMessagesTest {
         assertEquals("new", node.currentMessage.toText())
         assertEquals(MessageRole.ASSISTANT, node.currentMessage.role)
         assertEquals(modelId, node.currentMessage.modelId)
+    }
+
+    @Test
+    fun `editing without a quote preserves the original quote when requested`() {
+        val quote = MessageQuote(Uuid.random(), paragraphIndex = 1, quotedText = "quoted")
+        val reply = UIMessage.user("old").copy(quote = quote)
+        val conversation = conversationOf(reply.toMessageNode())
+
+        val edited = conversation.editMessage(
+            messageId = reply.id,
+            parts = listOf(UIMessagePart.Text("new")),
+            preserveQuote = true,
+        )
+
+        assertEquals(quote, edited.currentMessages.single().quote)
+    }
+
+    @Test
+    fun `editing with an explicit clear removes the original quote`() {
+        val quote = MessageQuote(Uuid.random(), paragraphIndex = 1, quotedText = "quoted")
+        val reply = UIMessage.user("old").copy(quote = quote)
+        val conversation = conversationOf(reply.toMessageNode())
+
+        val edited = conversation.editMessage(
+            messageId = reply.id,
+            parts = listOf(UIMessagePart.Text("new")),
+            quote = null,
+            preserveQuote = false,
+        )
+
+        assertNull(edited.currentMessages.single().quote)
     }
 
     @Test
@@ -126,7 +158,8 @@ class ConversationMessagesTest {
 
     @Test
     fun `nothing to cancel returns null`() {
-        val conversation = conversationOf(UIMessage.user("hi").toMessageNode(), UIMessage.assistant("done").toMessageNode())
+        val conversation =
+            conversationOf(UIMessage.user("hi").toMessageNode(), UIMessage.assistant("done").toMessageNode())
 
         assertNull(conversation.cancelInterruptedTools())
         assertNull(Conversation.ofId(Uuid.random()).cancelInterruptedTools())

@@ -33,13 +33,15 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
 internal fun Conversation.editMessage(
     messageId: Uuid,
     parts: List<UIMessagePart>,
-    quote: MessageQuote? = null
+    quote: MessageQuote? = null,
+    preserveQuote: Boolean = false,
 ): Conversation {
     val node = getMessageNodeByMessageId(messageId) ?: return this
     val original = node.messages.first { it.id == messageId }
+    val effectiveQuote = if (preserveQuote) original.quote else quote
     val edited = if (original.isContextCheckpoint) {
         // 摘要原地改写：新建分支会丢掉检查点标记，删除摘要时还会露出旧版本。
-        original.copy(parts = parts, quote = quote)
+        original.copy(parts = parts, quote = effectiveQuote)
     } else {
         UIMessage(
             role = node.role,
@@ -47,7 +49,7 @@ internal fun Conversation.editMessage(
             // 编辑的是原消息的内容，来源仍是生成它的模型
             modelId = original.modelId,
             modelSnapshot = original.modelSnapshot,
-            quote = quote,
+            quote = effectiveQuote,
         )
     }
     return upsertMessage(node.id, edited)

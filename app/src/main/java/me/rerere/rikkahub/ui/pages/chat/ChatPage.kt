@@ -82,6 +82,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellStatus
@@ -316,6 +317,7 @@ private fun ChatPageContent(
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
     val quoteUnavailableContextMessage = stringResource(R.string.chat_quote_unavailable_context)
+    val quoteSourceMissingMessage = stringResource(R.string.chat_quote_source_missing)
     val workspaceRepository: WorkspaceRepository = koinInject()
     val virtualScreenManager: VirtualScreenManager = koinInject()
     val virtualScreenActive by virtualScreenManager.sessionActive.collectAsStateWithLifecycle()
@@ -518,11 +520,11 @@ virtualScreenActive = virtualScreenActive,
                     }
                 },
                 onQuoteClick = { sourceMessageId ->
-                    val index = conversation.messageNodes.indexOfFirst { node ->
-                        node.currentMessage.id == sourceMessageId
-                    }
+                    val index = messageIndexForQuote(conversation.messageNodes, sourceMessageId)
                     if (index >= 0) {
                         scope.launch { chatListState.requestScrollToItem(index) }
+                    } else {
+                        toaster.show(quoteSourceMissingMessage, type = ToastType.Warning)
                     }
                 },
                 onForkMessage = {
@@ -647,6 +649,9 @@ virtualScreenActive = virtualScreenActive,
         }
     }
 }
+
+internal fun messageIndexForQuote(nodes: List<MessageNode>, sourceMessageId: Uuid): Int =
+    nodes.indexOfFirst { node -> node.currentMessage.id == sourceMessageId }
 
 @Composable
 private fun ChatFilesPickerSheet(
