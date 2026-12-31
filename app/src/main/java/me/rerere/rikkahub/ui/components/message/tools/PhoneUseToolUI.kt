@@ -1,15 +1,9 @@
 package me.rerere.rikkahub.ui.components.message.tools
 
-import androidx.compose.runtime.Composable
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.put
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Camera01
 import me.rerere.hugeicons.stroke.GridView
@@ -29,7 +23,7 @@ import me.rerere.rikkahub.data.ai.tools.local.phoneUseApprovalSummary
 /**
  * Phone Use: 一轮里会连续调用很多次, 标题和图标按 action 区分, 并带上该动作的关键参数
  *
- * 输出是给模型看的界面元素文本 (不是 JSON), 详情沿用默认渲染
+ * 摘要和详情只展示允许的操作信息，避免泄露输入文本、屏幕内容和截图。
  */
 object PhoneUseToolUI : ToolUIRenderer {
     override val toolName: String = PHONE_USE_TOOL_NAME
@@ -93,17 +87,11 @@ object PhoneUseToolUI : ToolUIRenderer {
 
             // Never put typed text in an approval card or tool title. It can be a password,
             // one-time code, payment detail, or other secret even when the target is unknown.
-            "type" -> target(context)
-                ?.let {
-                    buildString {
-                        append(stringResource(R.string.chat_message_tool_phone_use_type)).append(' ').append(it)
-                        if (args.getStringContent("submit")?.toBooleanStrictOrNull() == true) append(", submit=true")
-                    }
-                }
-                ?: buildString {
-                    append(stringResource(R.string.chat_message_tool_phone_use_type))
-                    if (args.getStringContent("submit")?.toBooleanStrictOrNull() == true) append(", submit=true")
-                }
+            "type" -> buildString {
+                append(stringResource(R.string.chat_message_tool_phone_use_type))
+                if (args.getStringContent("submit")?.toBooleanStrictOrNull() == true) append(" submit=true")
+                target(context)?.let { append(' ').append(it) }
+            }
 
             "press" -> when (args.getStringContent("key")?.lowercase()) {
                 "back" -> stringResource(R.string.chat_message_tool_phone_use_press_back)
@@ -132,33 +120,15 @@ object PhoneUseToolUI : ToolUIRenderer {
         }
     }
 
-    /** 点击目标: 优先元素编号, 否则网格坐标 */
     @Composable
     override fun Preview(context: ToolUIContext, onDismissRequest: () -> Unit) {
-        DefaultToolPreview(
-            context = context.copy(
-                tool = context.tool.copy(output = emptyList()),
-                arguments = redactArguments(context.arguments),
-                content = null,
-            ),
-        )
+        Summary(context)
     }
 
-    private fun target(context: ToolUIContext): String? {
-        val target = context.arguments.getStringContent("element")?.let { "element #${it.trimNumber()}" }
+    /** 点击目标优先元素编号，否则网格坐标。应用和节点标签在摘要中统一脱敏。 */
+    private fun target(context: ToolUIContext): String? =
+        context.arguments.getStringContent("element")?.let { "element #${it.trimNumber()}" }
             ?: point(context, "x", "y")
-        val label = listOf("element_label", "label", "node_label")
-            .firstNotNullOfOrNull { context.arguments.getStringContent(it)?.takeIf(String::isNotBlank) }
-        val app = listOf("app", "package", "package_name", "target_app")
-            .firstNotNullOfOrNull { context.arguments.getStringContent(it)?.takeIf(String::isNotBlank) }
-        if (target == null && label == null && app == null) return null
-        return buildString {
-            append(target ?: "current target")
-            label?.let { append(" \"").append(it.take(80)).append('"') }
-            app?.let { append(" in ").append(it.take(80)) }
-            if (app == null && target != null) append(" in current app")
-        }
-    }
 
     private fun point(context: ToolUIContext, xKey: String, yKey: String): String? {
         val x = context.arguments.getStringContent(xKey) ?: return null
@@ -167,19 +137,6 @@ object PhoneUseToolUI : ToolUIRenderer {
     }
 
     // 模型常把整数写成 500.0
-    private fun String.trimNumber(): String = removeSuffix(".0")
-
-    private fun redactArguments(arguments: JsonElement): JsonElement {
-        val objectArguments = arguments as? JsonObject ?: return arguments
-        return buildJsonObject {
-            objectArguments.forEach { (key, value) ->
-                if (key.equals("text", ignoreCase = true)) {
-                    val length = (value as? JsonPrimitive)?.contentOrNull?.length ?: 0
-                    put(key, "[redacted: $length characters]")
-                } else {
-                    put(key, value)
-                }
-            }
-        }
-    }
+    private fun String.trimNumber(): String =
+        toDoubleOrNull()?.takeIf { it.isFinite() }?.toString()?.removeSuffix(".0") ?: "?"
 }

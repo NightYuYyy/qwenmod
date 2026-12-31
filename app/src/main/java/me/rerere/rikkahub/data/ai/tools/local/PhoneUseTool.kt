@@ -220,7 +220,7 @@ internal fun buildPhoneUseTool(
         },
         // Only explicitly read-only actions can run without a host approval card.
         // Unknown actions stay fail-closed and are rejected again at execution time.
-        needsApproval = { args -> classifyPhoneUseAction(args).needsHostApproval },
+        needsApproval = session::needsApproval,
         execute = { session.execute(it.jsonObject) },
     )
 }
@@ -254,6 +254,20 @@ private class PhoneUseSession(
 
     // 元素编号和坐标换算都以模型最后看到的那份为准
     private var lastScreen: PhoneScreen? = null
+
+    // The host may suspend for approval and run another observation before resuming.
+    // Keep only the revision, never the typed text or another copy of screen content.
+    @Volatile
+    private var revision = 0L
+
+    @Volatile
+    private var approvalRevision: Long? = null
+
+    fun needsApproval(args: JsonElement): Boolean {
+        if (!classifyPhoneUseAction(args).needsHostApproval) return false
+        approvalRevision = revision
+        return true
+    }
 
     private fun hardHandBack(
         decision: PhoneUsePolicyDecision,
@@ -302,28 +316,18 @@ private class PhoneUseSession(
         val action = params.string("action") ?: return@withLock hardHandBack(
             PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN),
         )
+        if (actionDecision.needsHostApproval && approvalRevision?.let { it != revision } == true) {
+            return@withLock handBackForStaleObservation(action)
+        }
+        if (action == "screenshot") return@withLock screenshot(controller, params)
+
         // Approval is tied to the immutable screen returned by the preceding observe. The
         // freshness check below never calls captureScreen, so it cannot replace lastScreen or
         // the service's node list with a different index mapping before the approved action.
-        val policyScreen = when (action) {
-            "observe" -> capture(controller)
-            "screenshot" -> lastScreen ?: capture(controller)
-            else -> lastScreen
-        }
-        val requestDecision = classifyPhoneUseRequest(params, policyScreen)
+        val observedScreen = if (action == "observe") capture(controller) else lastScreen
+        val requestDecision = classifyPhoneUseRequest(params, observedScreen)
         if (requestDecision.mustHandBack) {
             return@withLock hardHandBack(requestDecision, action, controller)
-        }
-        val requiresObservedScreen = action !in setOf("list_apps", "wait", "open_app", "observe", "screenshot")
-        val observedScreen = if (requiresObservedScreen) {
-            val screen = lastScreen ?: return@withLock handBackForStaleObservation(action)
-            val target = params.int("element")?.let(screen::element)
-            if (!controller.isSnapshotCurrent(screen, target)) {
-                return@withLock handBackForStaleObservation(action)
-            }
-            screen
-        } else {
-            null
         }
         when (action) {
             "list_apps" -> text(
@@ -352,47 +356,7 @@ private class PhoneUseSession(
             }
 
             "observe" -> {
-                text(describe(checkNotNull(policyScreen)))
-            }
-
-            "screenshot" -> {
-                val screen = policyScreen ?: return@withLock hardHandBack(
-                    PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN),
-                    action,
-                    controller,
-                )
-                if (!controller.isSnapshotCurrent(screen)) {
-                    return@withLock handBackForStaleObservation(action)
-                }
-                val bytes = hidingOverlays { controller.screenshot(SCREENSHOT_MAX_SIDE) }
-                val ocrMode = params.string("ocr")?.trim()?.lowercase() ?: "auto"
-                coroutineScope {
-                    // 截图保存与本地 OCR 并行，OCR 失败/超时只降级为纯图片
-                    val savedUrl = async(Dispatchers.IO) { saveScreenshot(bytes) }
-                    val ocrResult = if (ocrMode == "off") {
-                        null
-                    } else {
-                        async(Dispatchers.Default) {
-                            runCatching {
-                                OnDeviceOcr.recognizeJpeg(
-                                    bytes = bytes,
-                                    maxChars = SCREENSHOT_OCR_MAX_CHARS,
-                                    timeoutMs = SCREENSHOT_OCR_TIMEOUT_MS,
-                                )
-                            }.getOrNull()
-                        }
-                    }
-                    val parts = mutableListOf<UIMessagePart>(
-                        UIMessagePart.Image(url = savedUrl.await()),
-                        UIMessagePart.Text(
-                            "Screenshot of ${screen.appName()}. Locate points on a $GRID x $GRID grid: " +
-                                "x = horizontal position / image width * $GRID, y = vertical position / image height * $GRID."
-                        ),
-                    )
-                    val ocr = ocrResult?.await()
-                    parts += UIMessagePart.Text(formatScreenshotOcrPart(ocrMode, ocr))
-                    parts
-                }
+                text(describe(checkNotNull(observedScreen)))
             }
 
             "tap", "long_press" -> {
@@ -434,18 +398,23 @@ private class PhoneUseSession(
 
             "type" -> {
                 val input = params.string("text") ?: error("text is required")
-                val element = params.int("element")?.also { checkNotNull(observedScreen).element(it) }
+                val screen = checkNotNull(observedScreen)
+                val element = params.int("element")?.let(screen::element)
+                    ?: screen.elements.singleOrNull { it.focused && it.editable && !it.covered }
+                    ?: return@withLock handBackForStaleObservation(action)
                 act(controller, action) {
-                    controller.setText(element, input) &&
+                    controller.setText(screen, element.index, input) &&
                         (params.boolean("submit") != true || controller.pressKey(PhoneKey.ENTER))
                 }
             }
 
             "click", "long_click", "scroll_forward", "scroll_backward", "expand", "collapse", "select", "dismiss" -> {
                 val index = params.int("element") ?: error("element is required for $action")
-                val element = checkNotNull(observedScreen).element(index)
+                val screen = checkNotNull(observedScreen)
+                val element = screen.element(index)
+                if (!controller.isSnapshotCurrent(screen)) return@withLock handBackForStaleObservation(action)
                 val nodeAction = PhoneNodeAction.entries.first { it.name.equals(action, ignoreCase = true) }
-                if (controller.nodeAction(index, nodeAction)) {
+                if (controller.nodeAction(screen, index, nodeAction)) {
                     // 有些应用执行节点动作后界面异步变化，短等一下再抓界面
                     settleAndDescribe(controller, action)
                 } else if (action == "click" || action == "long_click") {
@@ -503,13 +472,60 @@ private class PhoneUseSession(
         }
     }
 
+    private suspend fun screenshot(controller: PhoneController, params: JsonObject): List<UIMessagePart> {
+        val (screen, bytes) = hidingOverlays {
+            // Inspect once after the overlay is gone. Do not replace a prior observation.
+            val previous = lastScreen
+            val current = previous ?: capture(controller)
+            val decision = classifyPhoneUseRequest(params, current)
+            if (decision.mustHandBack) return hardHandBack(decision, "screenshot", controller)
+            if (previous != null && !controller.isSnapshotCurrent(previous)) {
+                return handBackForStaleObservation("screenshot")
+            }
+            current to controller.screenshot(SCREENSHOT_MAX_SIDE)
+        }
+        val ocrMode = params.string("ocr")?.trim()?.lowercase() ?: "auto"
+        return coroutineScope {
+            // 截图保存与本地 OCR 并行，OCR 失败/超时只降级为纯图片
+            val savedUrl = async(Dispatchers.IO) { saveScreenshot(bytes) }
+            val ocrResult = if (ocrMode == "off") {
+                null
+            } else {
+                async(Dispatchers.Default) {
+                    runCatching {
+                        OnDeviceOcr.recognizeJpeg(
+                            bytes = bytes,
+                            maxChars = SCREENSHOT_OCR_MAX_CHARS,
+                            timeoutMs = SCREENSHOT_OCR_TIMEOUT_MS,
+                        )
+                    }.getOrNull()
+                }
+            }
+            val parts = mutableListOf<UIMessagePart>(
+                UIMessagePart.Image(url = savedUrl.await()),
+                UIMessagePart.Text(
+                    "Screenshot of ${screen.appName()}. Locate points on a $GRID x $GRID grid: " +
+                        "x = horizontal position / image width * $GRID, y = vertical position / image height * $GRID."
+                ),
+            )
+            val ocr = ocrResult?.await()
+            parts += UIMessagePart.Text(formatScreenshotOcrPart(ocrMode, ocr))
+            parts
+        }
+    }
+
     /** 执行一个会改变界面的动作，返回执行后的新界面 */
     private suspend fun act(
         controller: PhoneController,
         name: String,
         block: suspend () -> Boolean,
     ): List<UIMessagePart> {
-        val done = hidingOverlays { block() }
+        // The overlay delay and a failed node action can both change the target.
+        // Validate immediately before dispatch, including for coordinate fallbacks.
+        val screen = lastScreen ?: return handBackForStaleObservation(name)
+        val done = hidingOverlays {
+            if (controller.isSnapshotCurrent(screen)) block() else null
+        } ?: return handBackForStaleObservation(name)
         if (!done) {
             return text("$name failed: the system rejected it. Observe the screen and try another way.")
         }
@@ -523,14 +539,17 @@ private class PhoneUseSession(
         return text("$name done.\n" + describeCurrent(controller))
     }
 
-    private suspend fun <T> hidingOverlays(block: suspend () -> T): T =
+    private suspend inline fun <T> hidingOverlays(block: () -> T): T =
         manager.acquireActingLease().use {
             delay(OVERLAY_HIDE_MS)
             block()
         }
 
     private suspend fun capture(controller: PhoneController): PhoneScreen =
-        controller.captureScreen().also { lastScreen = it }
+        controller.captureScreen().also {
+            lastScreen = it
+            revision++
+        }
 
     /** 读取并描述当前界面 */
     private suspend fun describeCurrent(controller: PhoneController): String {

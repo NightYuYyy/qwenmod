@@ -96,8 +96,9 @@ class PhoneUsePolicyTest {
 
     @Test
     fun `chrome and ordinary settings are not system authorization surfaces`() {
-        listOf("com.android.chrome", "com.android.settings").forEach { packageName ->
-            val decision = classifyPhoneUseScreen(screen(label = "Unlock article permission", packageName = packageName))
+        listOf("com.android.chrome", "com.android.settings", "com.example.permissionmanager").forEach { packageName ->
+            val decision =
+                classifyPhoneUseScreen(screen(label = "Unlock article permission", packageName = packageName))
             assertEquals(PhoneUsePolicyTier.CONFIRMATION, decision.tier)
             assertEquals(null, decision.reason)
         }
@@ -108,7 +109,11 @@ class PhoneUsePolicyTest {
         val oemPackages = listOf("com.miui.securitycenter", "com.coloros.safecenter", "com.vivo.permissionmanager")
         oemPackages.forEach { packageName ->
             val decision = classifyPhoneUseScreen(
-                screen(label = "Allow access", packageName = packageName, windowType = PhoneLayerPolicy.TYPE_APPLICATION),
+                screen(
+                    label = "Allow access",
+                    packageName = packageName,
+                    windowType = PhoneLayerPolicy.TYPE_APPLICATION
+                ),
             )
             assertEquals(PhoneUseSensitiveReason.SYSTEM_AUTHORIZATION, decision.reason)
             assertTrue(decision.mustHandBack)
@@ -119,6 +124,7 @@ class PhoneUsePolicyTest {
     fun `missing or incomplete screen evidence fails closed`() {
         assertEquals(PhoneUsePolicyTier.UNKNOWN, classifyPhoneUseRequest(args("tap"), null).tier)
         assertEquals(PhoneUsePolicyTier.UNKNOWN, classifyPhoneUseRequest(args("observe"), null).tier)
+        assertTrue(classifyPhoneUseRequest(args("observe"), screen().copy(truncated = true)).mustHandBack)
         assertEquals(
             PhoneUsePolicyTier.UNKNOWN,
             classifyPhoneUseRequest(args("tap"), screen().copy(truncated = true)).tier
@@ -197,6 +203,17 @@ class PhoneUsePolicyTest {
         assertTrue(summary.contains("浏览器"))
         assertTrue(summary.contains("submit=true"))
         assertFalse(summary.contains("秘密"))
+    }
+
+    @Test
+    fun `approval summary excludes echoed input and unexpected output fields`() {
+        val summary = phoneUseApprovalSummary(
+            """{"action":"type","element":1,"label":"包含秘密","text":"秘密","submit":true,"output":"raw OCR"}""",
+        )
+        assertTrue(summary.contains("element #1"))
+        assertTrue(summary.contains("submit=true"))
+        assertFalse(summary.contains("秘密"))
+        assertFalse(summary.contains("raw OCR"))
     }
 
     @Test

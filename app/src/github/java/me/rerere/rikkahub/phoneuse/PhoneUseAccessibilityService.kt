@@ -58,9 +58,15 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
     private val manager: PhoneUseManager by inject()
     private val indicator by lazy { GestureIndicator(this) }
 
-    // 和最近一次 captureScreen 返回的元素一一对应，节点动作和 setText 靠它找到节点
-    @Volatile
-    private var nodes: List<AccessibilityNodeInfo> = emptyList()
+    private data class Observation(val screen: PhoneScreen, val nodes: List<AccessibilityNodeInfo>)
+
+    private val observationLock = Any()
+    private var observation: Observation? = null
+
+    private fun replaceObservation(next: Observation?) {
+        val previous = synchronized(observationLock) { observation.also { observation = next } }
+        previous?.nodes?.forEach(::recycleQuietly)
+    }
 
     // 最近一次来自别家应用的界面变化时间（uptimeMillis），用来等界面稳定
     @Volatile
@@ -86,9 +92,7 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         manager.detach(this)
         indicator.dismiss()
         // r13: 释放持有的无障碍节点
-        val old = nodes
-        nodes = emptyList()
-        old.forEach { recycleQuietly(it) }
+        replaceObservation(null)
         super.onDestroy()
     }
 
@@ -259,6 +263,11 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
     }
 
     override suspend fun captureScreen(): PhoneScreen = withContext(Dispatchers.Default) {
+        readScreen().also(::replaceObservation).screen
+    }
+
+    // A live check owns its temporary nodes and never publishes a new element index.
+    private fun readScreen(): Observation {
         val size = screenSize()
         val screenBounds = Rect(0, 0, size.x, size.y)
         val targets = targetWindows()
@@ -346,7 +355,7 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
                             )
                         },
                         actions = node.actionList.mapNotNull { actionName(it.id) },
-                        stableIdentity = nodeStableIdentity(node, targets[windowIndex].windowId, bounds),
+
                     )
                     candidates += RawCandidate(
                         node = node,
@@ -410,10 +419,6 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         }
         // 未被列为元素的 root 释放；被过滤的候选节点已在上面释放（重复 recycle 安全）
         targets.forEach { w -> if (w.root !in kept) recycleQuietly(w.root) }
-        val previousNodes = nodes
-        nodes = collected
-        previousNodes.forEach { recycleQuietly(it) }
-
         val topPackage = layers.firstOrNull()?.window?.packageName
         val packages = layers.mapNotNullTo(mutableSetOf()) { it.window.packageName }
         val hasTouchOutside = layers.any { it.window.touchOutside }
@@ -421,7 +426,7 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
             if (hasTouchOutside) add("touch_outside")
             if (hasViewOverlap) add("view_overlap")
         }.joinToString("+").takeIf { it.isNotEmpty() }
-        PhoneScreen(
+        val screen = PhoneScreen(
             packageName = topPackage,
             appLabel = topPackage?.let(::appLabel),
             packages = packages,
@@ -434,92 +439,43 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
             overlay = overlayReason != null,
             overlayReason = overlayReason,
             omittedCoveredCount = omittedCovered,
-            stableIdentity = screenStableIdentity(layers, elements, truncated, omittedCovered),
         )
+        return Observation(screen, collected)
     }
 
-    private fun nodeStableIdentity(node: AccessibilityNodeInfo, windowId: Int, bounds: Rect): String = buildString {
-        append(windowId).append('|')
-        append(node.viewIdResourceName.orEmpty()).append('|')
-        append(node.className?.toString().orEmpty()).append('|')
-        append(bounds.left).append(',').append(bounds.top).append(',').append(bounds.right).append(',').append(bounds.bottom)
-            .append('|')
-        append(node.ownLabel()).append('|')
-        append(node.isClickable).append(',').append(node.isEditable).append(',').append(node.isScrollable).append(',')
-        append(node.isCheckable).append(',').append(node.isEnabled)
-    }
-
-    private fun screenStableIdentity(
-        layers: List<PhoneWindowLayer>,
-        elements: List<PhoneElement>,
-        truncated: Boolean,
-        omittedCovered: Int,
-    ): String = buildString {
-        append(if (truncated) '1' else '0').append('|').append(omittedCovered).append('|')
-        layers.forEach { layer ->
-            val window = layer.window
-            append(window.id).append(':').append(window.type).append(':').append(window.layer).append(':')
-                .append(window.packageName.orEmpty()).append(':')
-                .append(window.bounds.left).append(',').append(window.bounds.top).append(',')
-                .append(window.bounds.right).append(',').append(window.bounds.bottom).append(';')
-        }
-        append('|')
-        elements.forEach { append(it.stableIdentity.orEmpty()).append(';') }
-    }
-
-    override suspend fun isSnapshotCurrent(snapshot: PhoneScreen, target: PhoneElement?): Boolean =
-        withContext(Dispatchers.Default) {
-            val expectedIdentity = snapshot.stableIdentity ?: return@withContext false
-            val expectedElements = snapshot.elements
-            if (target != null && expectedElements.getOrNull(target.index)?.stableIdentity != target.stableIdentity) {
-                return@withContext false
+    override suspend fun isSnapshotCurrent(snapshot: PhoneScreen): Boolean = withContext(Dispatchers.Default) {
+        val live = readScreen()
+        try {
+            // Compare the full visible tree (including added nodes, focus, bounds and password
+            // flags) and Android's source/window node identities, even for identical-looking rows.
+            synchronized(observationLock) {
+                val observed = observation ?: return@synchronized false
+                observed.screen === snapshot && live.screen == snapshot && observed.nodes == live.nodes
             }
-
-            val currentWindows = targetWindows()
-            try {
-                val currentLayers = PhoneLayerPolicy.computeLayers(
-                    currentWindows.map { it.snapshot(touchOutside = false) },
-                )
-                val expectedWindowIdentity = snapshot.windows.map { layer ->
-                    val window = layer.window
-                    listOf(
-                        window.id, window.type, window.layer, window.packageName.orEmpty(),
-                        window.bounds.left, window.bounds.top, window.bounds.right, window.bounds.bottom,
-                    ).joinToString(":")
-                }
-                val currentWindowIdentity = currentLayers.map { layer ->
-                    val window = layer.window
-                    listOf(
-                        window.id, window.type, window.layer, window.packageName.orEmpty(),
-                        window.bounds.left, window.bounds.top, window.bounds.right, window.bounds.bottom,
-                    ).joinToString(":")
-                }
-                if (expectedWindowIdentity != currentWindowIdentity) return@withContext false
-
-                val refreshedElements = expectedElements.mapIndexed { index, element ->
-                    val node = nodes.getOrNull(index) ?: return@withContext false
-                    if (!node.refresh()) return@withContext false
-                    val windowId = snapshot.windows.getOrNull(element.window ?: 0)?.window?.id ?: return@withContext false
-                    val bounds = Rect().also(node::getBoundsInScreen)
-                    nodeStableIdentity(node, windowId, bounds)
-                }
-                val currentIdentity = buildString {
-                    append(if (snapshot.truncated) '1' else '0').append('|').append(snapshot.omittedCoveredCount).append('|')
-                    currentLayers.forEach { layer ->
-                        val window = layer.window
-                        append(window.id).append(':').append(window.type).append(':').append(window.layer).append(':')
-                            .append(window.packageName.orEmpty()).append(':')
-                            .append(window.bounds.left).append(',').append(window.bounds.top).append(',')
-                            .append(window.bounds.right).append(',').append(window.bounds.bottom).append(';')
-                    }
-                    append('|')
-                    refreshedElements.forEach { append(it).append(';') }
-                }
-                currentIdentity == expectedIdentity && (target == null || refreshedElements.getOrNull(target.index) == target.stableIdentity)
-            } finally {
-                currentWindows.forEach { recycleQuietly(it.root) }
-            }
+        } finally {
+            live.nodes.forEach(::recycleQuietly)
         }
+    }
+
+    // A concurrent observer can replace and recycle the node list after the freshness check.
+    // Pin a copy under the same lock, never resolve an old index against the replacement.
+    @Suppress("DEPRECATION")
+    private inline fun withObservedNode(
+        snapshot: PhoneScreen,
+        index: Int,
+        block: (AccessibilityNodeInfo) -> Boolean,
+    ): Boolean {
+        val node = synchronized(observationLock) {
+            val current = observation ?: return false
+            if (current.screen !== snapshot) return false
+            AccessibilityNodeInfo.obtain(current.nodes.getOrNull(index) ?: return false)
+        }
+        return try {
+            block(node)
+        } finally {
+            recycleQuietly(node)
+        }
+    }
 
     private fun AccessibilityNodeInfo.ownLabel(): String =
         text?.toString()?.takeIf { it.isNotBlank() }
@@ -815,24 +771,31 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         if (!dispatched && continuation.isActive) continuation.resume(false)
     }
 
-    override suspend fun nodeAction(elementIndex: Int, action: PhoneNodeAction): Boolean = withContext(Dispatchers.Default) {
-        val node = nodes.getOrNull(elementIndex) ?: return@withContext false
+    override suspend fun nodeAction(
+        snapshot: PhoneScreen,
+        elementIndex: Int,
+        action: PhoneNodeAction,
+    ): Boolean = withContext(Dispatchers.Default) {
+        withObservedNode(snapshot, elementIndex) { node -> performNodeAction(node, action) }
+    }
+
+    private fun performNodeAction(node: AccessibilityNodeInfo, action: PhoneNodeAction): Boolean {
         val actionId = action.accessibilityActionId()
-        if (node.performAction(actionId)) return@withContext true
+        if (node.performAction(actionId)) return true
         // 模型可能选中了容器里的文字节点：可交互控件的点击不走父节点，免得点到整行把输入框挡住
         val climb = when (action) {
             PhoneNodeAction.CLICK, PhoneNodeAction.LONG_CLICK -> !node.isEditable
             else -> true
         }
-        if (!climb) return@withContext false
+        if (!climb) return false
         var parent = node.parent
         var depth = 0
         while (parent != null && depth < NODE_ACTION_ANCESTOR_DEPTH) {
-            if (parent.performAction(actionId)) return@withContext true
+            if (parent.performAction(actionId)) return true
             parent = parent.parent
             depth++
         }
-        false
+        return false
     }
 
     private fun PhoneNodeAction.accessibilityActionId(): Int = when (this) {
@@ -846,17 +809,19 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         PhoneNodeAction.DISMISS -> AccessibilityAction.ACTION_DISMISS.id
     }
 
-    override suspend fun setText(elementIndex: Int?, text: String): Boolean = withContext(Dispatchers.Default) {
-        val target = if (elementIndex != null) nodes.getOrNull(elementIndex) else focusedInput()
-        // 模型可能选中了输入框外面的容器
-        val input = target?.let { if (it.isEditable) it else it.firstEditableDescendant() }
-            ?: return@withContext false
-        // 拿到输入焦点，之后按回车才会落在这个输入框上
-        input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        input.performAction(
-            AccessibilityNodeInfo.ACTION_SET_TEXT,
-            Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) },
-        )
+    override suspend fun setText(
+        snapshot: PhoneScreen,
+        elementIndex: Int,
+        text: String,
+    ): Boolean = withContext(Dispatchers.Default) {
+        withObservedNode(snapshot, elementIndex) { input ->
+            if (!input.isEditable) return@withObservedNode false
+            input.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            input.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) },
+            )
+        }
     }
 
     private fun focusedInput(): AccessibilityNodeInfo? {
@@ -866,15 +831,6 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         } finally {
             targets.forEach { recycleQuietly(it.root) }
         }
-    }
-
-    private fun AccessibilityNodeInfo.firstEditableDescendant(): AccessibilityNodeInfo? {
-        for (i in 0 until childCount) {
-            val child = getChild(i) ?: continue
-            if (child.isEditable) return child
-            child.firstEditableDescendant()?.let { return it }
-        }
-        return null
     }
 
     private fun performGlobalActionIfSupported(action: Int, minApi: Int): Boolean =

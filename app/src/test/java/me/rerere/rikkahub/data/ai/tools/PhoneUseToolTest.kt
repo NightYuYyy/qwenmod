@@ -30,6 +30,7 @@ import me.rerere.rikkahub.phoneuse.PhoneLayerPolicy
 import me.rerere.rikkahub.phoneuse.PhoneScreen
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.PhoneWindowSnapshot
+import me.rerere.rikkahub.ui.components.message.forPreview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -95,6 +96,7 @@ class PhoneUseToolTest {
         val output = call { put("action", "screenshot") }
 
         assertTrue(output.contains("Screenshot of Demo"))
+        assertEquals(1, controller.captureCalls)
         assertEquals(1, controller.screenshotCalls)
         assertEquals(1, savedScreenshots.size)
     }
@@ -109,6 +111,7 @@ class PhoneUseToolTest {
                 scrollable = false, checked = null, focused = true, password = true, inputType = "password",
             ),
         )
+        call { put("action", "observe") }
         val output = call {
             put("action", "tap")
             put("element", 0)
@@ -201,6 +204,100 @@ class PhoneUseToolTest {
         }
         assertTrue(output.contains("observed screen or target changed"))
         assertTrue(controller.gestures.isEmpty())
+    }
+
+    @Test
+    fun `same index replacement and changed coordinate screen cannot receive approval`() = runTest {
+        manager.attach(controller)
+        call { put("action", "observe") }
+        val click = buildJsonObject {
+            put("action", "click")
+            put("element", 0)
+        }
+        assertTrue(tool.needsApproval(click))
+        controller.firstLabel = "Delete"
+        assertTrue(tool.execute(click).filterIsInstance<UIMessagePart.Text>().single().text.contains("target changed"))
+        assertTrue(controller.nodeActions.isEmpty())
+        assertEquals(1, controller.captureCalls)
+
+        call { put("action", "observe") }
+        val tap = buildJsonObject {
+            put("action", "tap")
+            put("x", 500)
+            put("y", 500)
+        }
+        assertTrue(tool.needsApproval(tap))
+        controller.visible = listOf("com.other")
+        assertTrue(tool.execute(tap).filterIsInstance<UIMessagePart.Text>().single().text.contains("target changed"))
+        assertTrue(controller.gestures.isEmpty())
+        assertEquals(2, controller.captureCalls)
+    }
+
+    @Test
+    fun `new observe cannot rebind a pending approval to another element`() = runTest {
+        manager.attach(controller)
+        call { put("action", "observe") }
+        val tap = buildJsonObject {
+            put("action", "tap")
+            put("element", 0)
+        }
+        assertTrue(tool.needsApproval(tap))
+        controller.firstLabel = "Delete"
+        call { put("action", "observe") }
+        assertTrue(tool.execute(tap).filterIsInstance<UIMessagePart.Text>().single().text.contains("target changed"))
+        assertTrue(controller.gestures.isEmpty())
+        assertTrue(tool.needsApproval(tap))
+        tool.execute(tap)
+        assertEquals(1, controller.gestures.size)
+    }
+
+    @Test
+    fun `failed node action cannot fall back to a different target`() = runTest {
+        manager.attach(controller)
+        call { put("action", "observe") }
+        controller.nodeActionSucceeds = false
+        controller.afterNodeAction = { controller.firstLabel = "Delete" }
+        val result = call {
+            put("action", "click")
+            put("element", 0)
+        }
+        assertTrue(result.contains("target changed"))
+        assertEquals(1, controller.nodeActions.size)
+        assertTrue(controller.gestures.isEmpty())
+    }
+
+    @Test
+    fun `new password field or incomplete screen never reaches screenshot storage`() = runTest {
+        manager.attach(controller)
+        call { put("action", "observe") }
+        controller.extraElements = listOf(coveredText.copy(covered = false, password = true, label = "Password"))
+        assertTrue(call { put("action", "screenshot") }.contains("stopped"))
+        controller.extraElements = emptyList()
+        controller.truncated = true
+        call { put("action", "observe") }
+        assertTrue(call { put("action", "screenshot") }.contains("stopped for your safety"))
+        assertEquals(0, controller.screenshotCalls)
+        assertTrue(savedScreenshots.isEmpty())
+    }
+
+    @Test
+    fun `phone use preview excludes plain text JSON OCR and screenshots without changing model output`() {
+        val tool = UIMessagePart.Tool(
+            toolCallId = "preview",
+            toolName = "phone_use",
+            input = """{"action":"screenshot"}""",
+            output = listOf(
+                UIMessagePart.Text("private screen text"),
+                UIMessagePart.Text("""{"ocr":"secret"}"""),
+                UIMessagePart.Image(url = "file:///private.jpg"),
+            ),
+        )
+        assertTrue(tool.forPreview().output.isEmpty())
+        val typed = tool.copy(input = """{"action":"type","element":1,"text":"私密内容","submit":true}""")
+        assertFalse(typed.forPreview().input.contains("私密内容"))
+        assertTrue(typed.forPreview().input.contains("submit=true"))
+        assertEquals(3, tool.output.size)
+        assertEquals(tool.output, tool.copy(toolName = "other").forPreview().output)
     }
 
     @Test
@@ -588,8 +685,16 @@ class PhoneUseToolTest {
 
         override fun visiblePackages() = visible.toSet()
 
-        override suspend fun captureScreen() = PhoneScreen(
-            stableIdentity = "fake-screen-${captureCalls++}",
+        var firstLabel = "Send"
+        var truncated = false
+        var afterNodeAction: () -> Unit = {}
+
+        override suspend fun captureScreen(): PhoneScreen {
+            captureCalls++
+            return liveScreen()
+        }
+
+        private fun liveScreen() = PhoneScreen(
             packageName = visible.first(),
             packages = visible.toSet(),
             appLabel = "Demo",
@@ -597,14 +702,15 @@ class PhoneUseToolTest {
             height = 2400,
             keyboardVisible = false,
             elements = listOf(
-                element(0, "Button", "Send", 440, 1100, 640, 1300, clickable = true),
+                element(0, "Button", firstLabel, 440, 1100, 640, 1300, clickable = true),
                 element(1, "EditText", "Message", 0, 2100, 540, 2220, editable = true, focused = true),
                 element(2, "ImageView", "", 900, 100, 1000, 200, clickable = true, resourceId = "btn_more"),
             ) + extraElements,
-            truncated = false,
+            truncated = truncated,
         )
 
-        override suspend fun isSnapshotCurrent(snapshot: PhoneScreen, target: PhoneElement?): Boolean = snapshotCurrent
+        override suspend fun isSnapshotCurrent(snapshot: PhoneScreen): Boolean =
+            snapshotCurrent && liveScreen() == snapshot
 
         override suspend fun screenshot(maxSide: Int): ByteArray {
             screenshotCalls++
@@ -624,8 +730,9 @@ class PhoneUseToolTest {
             return true
         }
 
-        override suspend fun nodeAction(elementIndex: Int, action: PhoneNodeAction): Boolean {
+        override suspend fun nodeAction(snapshot: PhoneScreen, elementIndex: Int, action: PhoneNodeAction): Boolean {
             nodeActions += elementIndex to action
+            afterNodeAction()
             return nodeActionSucceeds
         }
 
@@ -634,7 +741,7 @@ class PhoneUseToolTest {
             return true
         }
 
-        override suspend fun setText(elementIndex: Int?, text: String): Boolean {
+        override suspend fun setText(snapshot: PhoneScreen, elementIndex: Int, text: String): Boolean {
             texts += elementIndex to text
             return true
         }

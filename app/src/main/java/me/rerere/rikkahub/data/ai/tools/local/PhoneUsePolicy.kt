@@ -92,19 +92,11 @@ private val systemAuthorizationPackages = systemUiPackages - setOf(
     "com.miui.systemui",
 )
 
-private val systemUiPackageSuffixes = setOf(".systemui", ".permissioncontroller", ".packageinstaller")
+private fun isSystemUiPackage(packageName: String?): Boolean =
+    packageName?.trim()?.lowercase(Locale.ROOT) in systemUiPackages
 
-private fun isSystemUiPackage(packageName: String?): Boolean {
-    val normalized = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    return normalized in systemUiPackages || systemUiPackageSuffixes.any(normalized::endsWith)
-}
-
-private fun isSystemAuthorizationPackage(packageName: String?): Boolean {
-    val normalized = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    return normalized in systemAuthorizationPackages ||
-        normalized.endsWith(".securitycenter") ||
-        normalized.endsWith(".permissionmanager")
-}
+private fun isSystemAuthorizationPackage(packageName: String?): Boolean =
+    packageName?.trim()?.lowercase(Locale.ROOT) in systemAuthorizationPackages
 
 /** Classifies only the action and its shape. It never trusts an unknown action. */
 internal fun classifyPhoneUseAction(args: JsonElement): PhoneUsePolicyDecision {
@@ -190,14 +182,10 @@ internal fun classifyPhoneUseRequest(args: JsonElement, screen: PhoneScreen?): P
         // complete display and must fail closed when its current screen is sensitive or
         // cannot be classified.
         if (action == "list_apps" || action == "wait") return actionDecision
-        if (action != "screenshot" && screen == null) {
-            return PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
-        }
         val screenDecision = classifyPhoneUseScreen(screen)
-        return when {
-            screenDecision.mustHandBack -> screenDecision
-            else -> actionDecision
-        }
+        if (screenDecision.tier == PhoneUsePolicyTier.UNKNOWN) return screenDecision
+        if (action == "screenshot" && screenDecision.mustHandBack) return screenDecision
+        return actionDecision
     }
 
     val screenDecision = classifyPhoneUseScreen(screen)
@@ -222,16 +210,19 @@ internal fun phoneUseApprovalSummary(input: String): String {
     if (classifyPhoneUseAction(args).tier == PhoneUsePolicyTier.UNKNOWN) {
         return "phone_use action requires confirmation"
     }
-    val action = args.stringValue("action")?.lowercase(Locale.ROOT)?.let { sanitizeLabel(it).take(32) }
+    val action = args.stringValue("action")?.trim()?.lowercase(Locale.ROOT)
         ?: return "phone_use action requires confirmation"
+    val inputText = args.stringValue("text").orEmpty()
+    fun metadata(key: String) = args.stringValue(key)
+        ?.takeIf { it.isNotBlank() && (inputText.isEmpty() || !it.contains(inputText)) }
+        ?.let(::sanitizeLabel)
+
     val target = args.stringValue("element")?.let {
         buildString {
             append("element #").append(safeNumber(it))
-            val label = listOf("element_label", "label", "node_label")
-                .firstNotNullOfOrNull { key -> args.stringValue(key)?.takeIf(String::isNotBlank) }
-            val className = args.stringValue("class_name")?.takeIf(String::isNotBlank)
-            if (label != null) append(" \"").append(sanitizeLabel(label)).append('\"')
-            if (className != null) append(" ").append(sanitizeLabel(className))
+            val label = listOf("element_label", "label", "node_label").firstNotNullOfOrNull(::metadata)
+            if (label != null) append(" \"").append(label).append('\"')
+            metadata("class_name")?.let { append(" ").append(it) }
         }
     }
         ?: if (args.stringValue("x") != null && args.stringValue("y") != null) {
@@ -239,20 +230,16 @@ internal fun phoneUseApprovalSummary(input: String): String {
         } else {
             null
         }
-    val app = listOf("app", "package", "package_name", "target_app")
-        .firstNotNullOfOrNull { key -> args.stringValue(key)?.takeIf(String::isNotBlank) }
-        ?.let(::sanitizeLabel)
+    val app = listOf("app", "package", "package_name", "target_app").firstNotNullOfOrNull(::metadata)
     return buildString {
         append("phone_use ")
         append(action)
+        if (action == "type" && args.stringValue("submit")?.toBooleanStrictOrNull() == true) append(" submit=true")
         target?.let { append(" "); append(it) }
         if (app != null) append(" in ").append(app)
         else if (target != null) append(" in current app")
         if (action == "type") {
-            val length = args.stringValue("text")?.length ?: 0
-            append(" (text redacted, $length characters")
-            if (args.stringValue("submit")?.toBooleanStrictOrNull() == true) append(", submit=true")
-            append(')')
+            append(" (text redacted, ").append(inputText.length).append(" characters)")
         }
     }
 }
