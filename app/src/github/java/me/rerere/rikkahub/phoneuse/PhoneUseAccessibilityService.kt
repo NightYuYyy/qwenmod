@@ -346,6 +346,7 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
                             )
                         },
                         actions = node.actionList.mapNotNull { actionName(it.id) },
+                        stableIdentity = nodeStableIdentity(node, targets[windowIndex].windowId, bounds),
                     )
                     candidates += RawCandidate(
                         node = node,
@@ -433,8 +434,92 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
             overlay = overlayReason != null,
             overlayReason = overlayReason,
             omittedCoveredCount = omittedCovered,
+            stableIdentity = screenStableIdentity(layers, elements, truncated, omittedCovered),
         )
     }
+
+    private fun nodeStableIdentity(node: AccessibilityNodeInfo, windowId: Int, bounds: Rect): String = buildString {
+        append(windowId).append('|')
+        append(node.viewIdResourceName.orEmpty()).append('|')
+        append(node.className?.toString().orEmpty()).append('|')
+        append(bounds.left).append(',').append(bounds.top).append(',').append(bounds.right).append(',').append(bounds.bottom)
+            .append('|')
+        append(node.ownLabel()).append('|')
+        append(node.isClickable).append(',').append(node.isEditable).append(',').append(node.isScrollable).append(',')
+        append(node.isCheckable).append(',').append(node.isEnabled)
+    }
+
+    private fun screenStableIdentity(
+        layers: List<PhoneWindowLayer>,
+        elements: List<PhoneElement>,
+        truncated: Boolean,
+        omittedCovered: Int,
+    ): String = buildString {
+        append(if (truncated) '1' else '0').append('|').append(omittedCovered).append('|')
+        layers.forEach { layer ->
+            val window = layer.window
+            append(window.id).append(':').append(window.type).append(':').append(window.layer).append(':')
+                .append(window.packageName.orEmpty()).append(':')
+                .append(window.bounds.left).append(',').append(window.bounds.top).append(',')
+                .append(window.bounds.right).append(',').append(window.bounds.bottom).append(';')
+        }
+        append('|')
+        elements.forEach { append(it.stableIdentity.orEmpty()).append(';') }
+    }
+
+    override suspend fun isSnapshotCurrent(snapshot: PhoneScreen, target: PhoneElement?): Boolean =
+        withContext(Dispatchers.Default) {
+            val expectedIdentity = snapshot.stableIdentity ?: return@withContext false
+            val expectedElements = snapshot.elements
+            if (target != null && expectedElements.getOrNull(target.index)?.stableIdentity != target.stableIdentity) {
+                return@withContext false
+            }
+
+            val currentWindows = targetWindows()
+            try {
+                val currentLayers = PhoneLayerPolicy.computeLayers(
+                    currentWindows.map { it.snapshot(touchOutside = false) },
+                )
+                val expectedWindowIdentity = snapshot.windows.map { layer ->
+                    val window = layer.window
+                    listOf(
+                        window.id, window.type, window.layer, window.packageName.orEmpty(),
+                        window.bounds.left, window.bounds.top, window.bounds.right, window.bounds.bottom,
+                    ).joinToString(":")
+                }
+                val currentWindowIdentity = currentLayers.map { layer ->
+                    val window = layer.window
+                    listOf(
+                        window.id, window.type, window.layer, window.packageName.orEmpty(),
+                        window.bounds.left, window.bounds.top, window.bounds.right, window.bounds.bottom,
+                    ).joinToString(":")
+                }
+                if (expectedWindowIdentity != currentWindowIdentity) return@withContext false
+
+                val refreshedElements = expectedElements.mapIndexed { index, element ->
+                    val node = nodes.getOrNull(index) ?: return@withContext false
+                    if (!node.refresh()) return@withContext false
+                    val windowId = snapshot.windows.getOrNull(element.window ?: 0)?.window?.id ?: return@withContext false
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    nodeStableIdentity(node, windowId, bounds)
+                }
+                val currentIdentity = buildString {
+                    append(if (snapshot.truncated) '1' else '0').append('|').append(snapshot.omittedCoveredCount).append('|')
+                    currentLayers.forEach { layer ->
+                        val window = layer.window
+                        append(window.id).append(':').append(window.type).append(':').append(window.layer).append(':')
+                            .append(window.packageName.orEmpty()).append(':')
+                            .append(window.bounds.left).append(',').append(window.bounds.top).append(',')
+                            .append(window.bounds.right).append(',').append(window.bounds.bottom).append(';')
+                    }
+                    append('|')
+                    refreshedElements.forEach { append(it).append(';') }
+                }
+                currentIdentity == expectedIdentity && (target == null || refreshedElements.getOrNull(target.index) == target.stableIdentity)
+            } finally {
+                currentWindows.forEach { recycleQuietly(it.root) }
+            }
+        }
 
     private fun AccessibilityNodeInfo.ownLabel(): String =
         text?.toString()?.takeIf { it.isNotBlank() }

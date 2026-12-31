@@ -178,8 +178,43 @@ class PhoneUseToolTest {
     }
 
     @Test
+    fun `approved action uses the observed snapshot without a pre-action recapture`() = runTest {
+        manager.attach(controller)
+        call { put("action", "observe") }
+        controller.captureCalls = 0
+        call {
+            put("action", "tap")
+            put("element", 0)
+        }
+        assertEquals(1, controller.captureCalls) // only the post-action result description
+        assertEquals(listOf(540f, 1200f, 540f, 1200f), controller.gestures.single())
+    }
+
+    @Test
+    fun `changed live screen hands approved action back before touching`() = runTest {
+        manager.attach(controller)
+        call { put("action", "observe") }
+        controller.snapshotCurrent = false
+        val output = call {
+            put("action", "tap")
+            put("element", 0)
+        }
+        assertTrue(output.contains("observed screen or target changed"))
+        assertTrue(controller.gestures.isEmpty())
+    }
+
+    @Test
+    fun `list apps and wait do not capture the screen`() = runTest {
+        manager.attach(controller)
+        call { put("action", "list_apps") }
+        call { put("action", "wait") }
+        assertEquals(0, controller.captureCalls)
+    }
+
+    @Test
     fun `tap by grid coordinates converts to pixels`() = runTest {
         manager.attach(controller)
+        call { put("action", "observe") }
         // 模型有时把数字写成字符串
         call {
             put("action", "tap")
@@ -192,6 +227,7 @@ class PhoneUseToolTest {
     @Test
     fun `scroll down moves the finger up`() = runTest {
         manager.attach(controller)
+        call { put("action", "observe") }
         call {
             put("action", "scroll")
             put("direction", "down")
@@ -371,6 +407,7 @@ class PhoneUseToolTest {
     @Test
     fun `drag holds then moves in two connected segments`() = runTest {
         manager.attach(controller)
+        call { put("action", "observe") }
         call {
             put("action", "drag")
             put("x", 250)
@@ -394,6 +431,7 @@ class PhoneUseToolTest {
     @Test
     fun `zoom in moves two fingers apart around the screen center`() = runTest {
         manager.attach(controller)
+        call { put("action", "observe") }
         call { put("action", "zoom_in") }
         val strokes = controller.strokeGestures.single().single().strokes
         assertEquals(2, strokes.size)
@@ -407,6 +445,7 @@ class PhoneUseToolTest {
     @Test
     fun `gesture parses nested multi-finger segments from a json string`() = runTest {
         manager.attach(controller)
+        call { put("action", "observe") }
         call {
             put("action", "gesture")
             put(
@@ -538,6 +577,8 @@ class PhoneUseToolTest {
         val strokeGestures = mutableListOf<List<PhoneGestureSegment>>()
         val idleWaits = mutableListOf<Pair<Long, Long>>()
         var screenshotCalls = 0
+        var captureCalls = 0
+        var snapshotCurrent = true
         var nodeActionSucceeds = true
         var afterGesture: () -> Unit = {}
         var extraElements: List<PhoneElement> = emptyList()
@@ -548,6 +589,7 @@ class PhoneUseToolTest {
         override fun visiblePackages() = visible.toSet()
 
         override suspend fun captureScreen() = PhoneScreen(
+            stableIdentity = "fake-screen-${captureCalls++}",
             packageName = visible.first(),
             packages = visible.toSet(),
             appLabel = "Demo",
@@ -561,6 +603,8 @@ class PhoneUseToolTest {
             ) + extraElements,
             truncated = false,
         )
+
+        override suspend fun isSnapshotCurrent(snapshot: PhoneScreen, target: PhoneElement?): Boolean = snapshotCurrent
 
         override suspend fun screenshot(maxSide: Int): ByteArray {
             screenshotCalls++

@@ -260,11 +260,19 @@ private class PhoneUseSession(
         action: String? = null,
         controller: PhoneController? = null,
     ): List<UIMessagePart> {
-        val code = decision.reason?.name?.lowercase() ?: "unknown_action"
-        val app = controller?.let { runCatching { it.visiblePackages().firstOrNull() }.getOrNull() }
-        Log.i(PHONE_USE_POLICY_TAG, "phone_use hand_back code=$code action=${action ?: "unknown"} app=${app ?: "unknown"}")
+        val code = decision.reason?.name?.lowercase()?.take(32) ?: "unknown_action"
+        val app = controller?.let { runCatching { it.visiblePackages().firstOrNull()?.take(80) }.getOrNull() }
+        val safeAction = action?.filterNot(Char::isISOControl)?.take(32) ?: "unknown"
+        Log.i(PHONE_USE_POLICY_TAG, "phone_use hand_back code=$code action=$safeAction app=${app ?: "unknown"}")
         return text(
             "Phone Use stopped for your safety. Complete this step yourself on the phone, then ask me to observe the screen again."
+        )
+    }
+
+    private fun handBackForStaleObservation(action: String): List<UIMessagePart> {
+        Log.i(PHONE_USE_POLICY_TAG, "phone_use hand_back code=stale_observation action=${action.take(32)}")
+        return text(
+            "Phone Use stopped because the observed screen or target changed. Observe the screen again, then approve the new action."
         )
     }
 
@@ -294,11 +302,28 @@ private class PhoneUseSession(
         val action = params.string("action") ?: return@withLock hardHandBack(
             PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN),
         )
-        // Re-read the screen after approval and immediately before every side-effecting action.
-        // This prevents a stale ordinary approval from authorizing a sensitive screen.
-        val requestDecision = classifyPhoneUseRequest(params, capture(controller))
+        // Approval is tied to the immutable screen returned by the preceding observe. The
+        // freshness check below never calls captureScreen, so it cannot replace lastScreen or
+        // the service's node list with a different index mapping before the approved action.
+        val policyScreen = when (action) {
+            "observe" -> capture(controller)
+            "screenshot" -> lastScreen ?: capture(controller)
+            else -> lastScreen
+        }
+        val requestDecision = classifyPhoneUseRequest(params, policyScreen)
         if (requestDecision.mustHandBack) {
             return@withLock hardHandBack(requestDecision, action, controller)
+        }
+        val requiresObservedScreen = action !in setOf("list_apps", "wait", "open_app", "observe", "screenshot")
+        val observedScreen = if (requiresObservedScreen) {
+            val screen = lastScreen ?: return@withLock handBackForStaleObservation(action)
+            val target = params.int("element")?.let(screen::element)
+            if (!controller.isSnapshotCurrent(screen, target)) {
+                return@withLock handBackForStaleObservation(action)
+            }
+            screen
+        } else {
+            null
         }
         when (action) {
             "list_apps" -> text(
@@ -317,7 +342,7 @@ private class PhoneUseSession(
             "wait" -> {
                 delay(((params.number("seconds") ?: 2.0).coerceIn(0.5, 10.0) * 1000).toLong())
                 controller.awaitUiIdle(SETTLE_QUIET_MS, SETTLE_MAX_EXTRA_MS)
-                text(describeCurrent(controller))
+                text("Waited ${params.number("seconds")?.coerceIn(0.5, 10.0) ?: 2.0} seconds.")
             }
 
             "press" -> {
@@ -327,11 +352,18 @@ private class PhoneUseSession(
             }
 
             "observe" -> {
-                text(describeCurrent(controller))
+                text(describe(checkNotNull(policyScreen)))
             }
 
             "screenshot" -> {
-                val screen = capture(controller)
+                val screen = policyScreen ?: return@withLock hardHandBack(
+                    PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN),
+                    action,
+                    controller,
+                )
+                if (!controller.isSnapshotCurrent(screen)) {
+                    return@withLock handBackForStaleObservation(action)
+                }
                 val bytes = hidingOverlays { controller.screenshot(SCREENSHOT_MAX_SIDE) }
                 val ocrMode = params.string("ocr")?.trim()?.lowercase() ?: "auto"
                 coroutineScope {
@@ -364,21 +396,22 @@ private class PhoneUseSession(
             }
 
             "tap", "long_press" -> {
-                val (x, y) = targetPoint(controller, params)
+                val screen = checkNotNull(observedScreen)
+                val (x, y) = targetPoint(screen, params)
                 val duration = if (action == "tap") TAP_MS else LONG_PRESS_MS
                 act(controller, action) { controller.gesture(x, y, x, y, duration) }
             }
 
             "swipe" -> {
-                val screen = lastScreen ?: capture(controller)
-                val (fromX, fromY) = targetPoint(controller, params)
+                val screen = checkNotNull(observedScreen)
+                val (fromX, fromY) = targetPoint(screen, params)
                 val toX = screen.gridToX(params.number("to_x") ?: error("to_x is required"))
                 val toY = screen.gridToY(params.number("to_y") ?: error("to_y is required"))
                 act(controller, action) { controller.gesture(fromX, fromY, toX, toY, SWIPE_MS) }
             }
 
             "scroll" -> {
-                val screen = lastScreen ?: capture(controller)
+                val screen = checkNotNull(observedScreen)
                 val area = params.int("element")?.let { screen.element(it) }
                 val left = area?.left ?: 0
                 val top = area?.top ?: 0
@@ -401,7 +434,7 @@ private class PhoneUseSession(
 
             "type" -> {
                 val input = params.string("text") ?: error("text is required")
-                val element = params.int("element")?.also { (lastScreen ?: capture(controller)).element(it) }
+                val element = params.int("element")?.also { checkNotNull(observedScreen).element(it) }
                 act(controller, action) {
                     controller.setText(element, input) &&
                         (params.boolean("submit") != true || controller.pressKey(PhoneKey.ENTER))
@@ -410,7 +443,7 @@ private class PhoneUseSession(
 
             "click", "long_click", "scroll_forward", "scroll_backward", "expand", "collapse", "select", "dismiss" -> {
                 val index = params.int("element") ?: error("element is required for $action")
-                val element = (lastScreen ?: capture(controller)).element(index)
+                val element = checkNotNull(observedScreen).element(index)
                 val nodeAction = PhoneNodeAction.entries.first { it.name.equals(action, ignoreCase = true) }
                 if (controller.nodeAction(index, nodeAction)) {
                     // 有些应用执行节点动作后界面异步变化，短等一下再抓界面
@@ -429,7 +462,7 @@ private class PhoneUseSession(
             }
 
             "zoom_in", "zoom_out" -> {
-                val screen = lastScreen ?: capture(controller)
+                val screen = checkNotNull(observedScreen)
                 val (centerX, centerY) = screen.focusPoint(params)
                 val small = minOf(screen.width, screen.height) * 0.08f
                 val large = minOf(screen.width, screen.height) * 0.22f
@@ -448,8 +481,8 @@ private class PhoneUseSession(
             }
 
             "drag" -> {
-                val screen = lastScreen ?: capture(controller)
-                val (fromX, fromY) = targetPoint(controller, params)
+                val screen = checkNotNull(observedScreen)
+                val (fromX, fromY) = targetPoint(screen, params)
                 val toX = screen.gridToX(params.number("to_x") ?: error("to_x is required"))
                 val toY = screen.gridToY(params.number("to_y") ?: error("to_y is required"))
                 val holdMs = (params.number("hold_ms") ?: DRAG_HOLD_MS.toDouble()).coerceIn(100.0, 3000.0).toLong()
@@ -461,7 +494,7 @@ private class PhoneUseSession(
             }
 
             "gesture" -> {
-                val screen = lastScreen ?: capture(controller)
+                val screen = checkNotNull(observedScreen)
                 val segments = parseGestureSegments(params, screen)
                 act(controller, action) { controller.strokeGesture(segments) }
             }
@@ -505,8 +538,7 @@ private class PhoneUseSession(
         return describe(screen)
     }
 
-    private suspend fun targetPoint(controller: PhoneController, params: JsonObject): Pair<Float, Float> {
-        val screen = lastScreen ?: capture(controller)
+    private fun targetPoint(screen: PhoneScreen, params: JsonObject): Pair<Float, Float> {
         params.int("element")?.let { index ->
             val element = screen.element(index)
             return (element.left + element.right) / 2f to (element.top + element.bottom) / 2f

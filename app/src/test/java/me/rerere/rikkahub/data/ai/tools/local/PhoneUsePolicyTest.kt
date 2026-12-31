@@ -95,6 +95,27 @@ class PhoneUsePolicyTest {
     }
 
     @Test
+    fun `chrome and ordinary settings are not system authorization surfaces`() {
+        listOf("com.android.chrome", "com.android.settings").forEach { packageName ->
+            val decision = classifyPhoneUseScreen(screen(label = "Unlock article permission", packageName = packageName))
+            assertEquals(PhoneUsePolicyTier.CONFIRMATION, decision.tier)
+            assertEquals(null, decision.reason)
+        }
+    }
+
+    @Test
+    fun `known OEM authorization packages hand back even with application windows`() {
+        val oemPackages = listOf("com.miui.securitycenter", "com.coloros.safecenter", "com.vivo.permissionmanager")
+        oemPackages.forEach { packageName ->
+            val decision = classifyPhoneUseScreen(
+                screen(label = "Allow access", packageName = packageName, windowType = PhoneLayerPolicy.TYPE_APPLICATION),
+            )
+            assertEquals(PhoneUseSensitiveReason.SYSTEM_AUTHORIZATION, decision.reason)
+            assertTrue(decision.mustHandBack)
+        }
+    }
+
+    @Test
     fun `missing or incomplete screen evidence fails closed`() {
         assertEquals(PhoneUsePolicyTier.UNKNOWN, classifyPhoneUseRequest(args("tap"), null).tier)
         assertEquals(PhoneUsePolicyTier.UNKNOWN, classifyPhoneUseRequest(args("observe"), null).tier)
@@ -165,6 +186,17 @@ class PhoneUsePolicyTest {
         assertTrue(summary.contains("text redacted"))
         assertTrue(summary.contains("element #2"))
         assertFalse(summary.contains("secret-otp-123456"))
+    }
+
+    @Test
+    fun `approval summary preserves labels and submit behavior`() {
+        val summary = phoneUseApprovalSummary(
+            "{\"action\":\"type\",\"text\":\"秘密\",\"element\":2,\"label\":\"搜索\",\"app\":\"浏览器\",\"submit\":true}",
+        )
+        assertTrue(summary.contains("搜索"))
+        assertTrue(summary.contains("浏览器"))
+        assertTrue(summary.contains("submit=true"))
+        assertFalse(summary.contains("秘密"))
     }
 
     @Test

@@ -65,6 +65,47 @@ private val lockScreenTerms = listOf(
 )
 private val otpResourceTerms = listOf("otp", "verification", "verify", "captcha", "one_time", "sms_code", "auth_code")
 
+/** Package rules are kept in one table so OEM additions do not widen ordinary app matching. */
+private val systemUiPackages = setOf(
+    "com.android.systemui",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller",
+    "com.samsung.android.permissioncontroller",
+    "com.samsung.android.packageinstaller",
+    "com.miui.systemui",
+    "com.miui.securitycenter",
+    "com.miui.permcenter",
+    "com.miui.packageinstaller",
+    "com.coloros.safecenter",
+    "com.oppo.safe",
+    "com.vivo.permissionmanager",
+    "com.huawei.systemmanager",
+    "com.huawei.security.privacycenter",
+    "com.hihonor.systemmanager",
+    "com.transsion.phonemaster",
+)
+
+private val systemAuthorizationPackages = systemUiPackages - setOf(
+    "com.android.systemui",
+    "com.miui.systemui",
+)
+
+private val systemUiPackageSuffixes = setOf(".systemui", ".permissioncontroller", ".packageinstaller")
+
+private fun isSystemUiPackage(packageName: String?): Boolean {
+    val normalized = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return normalized in systemUiPackages || systemUiPackageSuffixes.any(normalized::endsWith)
+}
+
+private fun isSystemAuthorizationPackage(packageName: String?): Boolean {
+    val normalized = packageName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return normalized in systemAuthorizationPackages ||
+        normalized.endsWith(".securitycenter") ||
+        normalized.endsWith(".permissionmanager")
+}
+
 /** Classifies only the action and its shape. It never trusts an unknown action. */
 internal fun classifyPhoneUseAction(args: JsonElement): PhoneUsePolicyDecision {
     val action = (args as? JsonObject)?.stringValue("action")?.trim()?.lowercase(Locale.ROOT)
@@ -86,14 +127,18 @@ internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecisio
     }
 
     val visibleElements = screen.elements.filterNot { it.covered }
-    val appIdentity = buildList {
+    val appPackages = buildList {
         screen.packageName?.let(::add)
-        screen.appLabel?.let(::add)
         addAll(screen.packages)
         screen.windows.filterNot { it.covered }.forEach { layer ->
             layer.window.packageName?.let(::add)
+        }
+    }.filterNot { it.isNullOrBlank() }.distinct()
+    val appIdentity = buildList {
+        addAll(appPackages)
+        screen.appLabel?.let(::add)
+        screen.windows.filterNot { it.covered }.forEach { layer ->
             layer.window.title?.let(::add)
-            if (layer.window.type == PhoneLayerPolicy.TYPE_SYSTEM) add("system_window")
         }
     }.joinToString(" ").normalizedPolicyText()
     val screenText = buildList {
@@ -114,15 +159,22 @@ internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecisio
     if (visibleElements.any(::looksLikeOtpElement) || containsAny(screenText, otpTerms)) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.OTP)
     }
-    val systemIdentity = isSystemUiIdentity(appIdentity)
+    val systemIdentity = appPackages.any(::isSystemUiPackage)
     if (containsAny(screenText, lockScreenTerms) || systemIdentity && containsAny(screenText, listOf("keyguard", "lock", "unlock"))) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.LOCK_SCREEN)
     }
     if (containsAny(screenText, paymentTerms)) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.PAYMENT)
     }
-    val systemWindow = screen.windows.any { !it.covered && it.window.type == PhoneLayerPolicy.TYPE_SYSTEM }
-    if (systemWindow || systemIdentity && containsAny(screenText, systemAuthorizationTerms)) {
+    val authorizationWindow = screen.windows.any { layer ->
+        if (layer.covered) return@any false
+        val window = layer.window
+        window.type == PhoneLayerPolicy.TYPE_SYSTEM ||
+            isSystemAuthorizationPackage(window.packageName) ||
+            isSystemUiPackage(window.packageName) && containsAny(window.title.orEmpty().normalizedPolicyText(), systemAuthorizationTerms)
+    }
+    val authorizationPackage = appPackages.any(::isSystemAuthorizationPackage)
+    if (authorizationPackage || authorizationWindow || systemIdentity && containsAny(screenText, systemAuthorizationTerms)) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.SYSTEM_AUTHORIZATION)
     }
     return PhoneUsePolicyDecision(PhoneUsePolicyTier.CONFIRMATION)
@@ -137,10 +189,9 @@ internal fun classifyPhoneUseRequest(args: JsonElement, screen: PhoneScreen?): P
         // observe/list_apps/wait return non-visual host data. A screenshot includes the
         // complete display and must fail closed when its current screen is sensitive or
         // cannot be classified.
-        if (action != "screenshot") return if (screen == null) {
-            PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
-        } else {
-            actionDecision
+        if (action == "list_apps" || action == "wait") return actionDecision
+        if (action != "screenshot" && screen == null) {
+            return PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
         }
         val screenDecision = classifyPhoneUseScreen(screen)
         return when {
@@ -150,12 +201,13 @@ internal fun classifyPhoneUseRequest(args: JsonElement, screen: PhoneScreen?): P
     }
 
     val screenDecision = classifyPhoneUseScreen(screen)
+    val action = (args as? JsonObject)?.stringValue("action")?.trim()?.lowercase(Locale.ROOT)
+    if (screen == null && action == "open_app") return actionDecision
     if (screenDecision.mustHandBack) return screenDecision
 
     val objectArgs = args as? JsonObject
-    val action = objectArgs?.stringValue("action")?.trim()?.lowercase(Locale.ROOT)
     if (action == "press") {
-        val key = objectArgs.stringValue("key")?.lowercase(Locale.ROOT)
+        val key = objectArgs?.stringValue("key")?.lowercase(Locale.ROOT)
         if (key == "lock_screen" || key == "power_dialog" || key == "accessibility_shortcut") {
             return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.SYSTEM_AUTHORIZATION)
         }
@@ -172,21 +224,35 @@ internal fun phoneUseApprovalSummary(input: String): String {
     }
     val action = args.stringValue("action")?.lowercase(Locale.ROOT)?.let { sanitizeLabel(it).take(32) }
         ?: return "phone_use action requires confirmation"
-    val target = args.stringValue("element")?.let { "element #${safeNumber(it)}" }
+    val target = args.stringValue("element")?.let {
+        buildString {
+            append("element #").append(safeNumber(it))
+            val label = listOf("element_label", "label", "node_label")
+                .firstNotNullOfOrNull { key -> args.stringValue(key)?.takeIf(String::isNotBlank) }
+            val className = args.stringValue("class_name")?.takeIf(String::isNotBlank)
+            if (label != null) append(" \"").append(sanitizeLabel(label)).append('\"')
+            if (className != null) append(" ").append(sanitizeLabel(className))
+        }
+    }
         ?: if (args.stringValue("x") != null && args.stringValue("y") != null) {
             "coordinates (${safeNumber(args.stringValue("x"))}, ${safeNumber(args.stringValue("y"))})"
         } else {
             null
         }
-    val app = args.stringValue("app")?.let(::sanitizeLabel)
+    val app = listOf("app", "package", "package_name", "target_app")
+        .firstNotNullOfOrNull { key -> args.stringValue(key)?.takeIf(String::isNotBlank) }
+        ?.let(::sanitizeLabel)
     return buildString {
         append("phone_use ")
         append(action)
         target?.let { append(" "); append(it) }
-        app?.let { append(" in "); append(it) }
+        if (app != null) append(" in ").append(app)
+        else if (target != null) append(" in current app")
         if (action == "type") {
             val length = args.stringValue("text")?.length ?: 0
-            append(" (text redacted, $length characters)")
+            append(" (text redacted, $length characters")
+            if (args.stringValue("submit")?.toBooleanStrictOrNull() == true) append(", submit=true")
+            append(')')
         }
     }
 }
@@ -204,9 +270,6 @@ private fun looksLikeOtpElement(element: PhoneElement): Boolean {
         inputType.contains("otp") || inputType.contains("verification") || inputType.contains("sms")
 }
 
-private fun isSystemUiIdentity(identity: String): Boolean =
-    identity.contains("systemui") || identity.contains("android") || identity.contains("permissioncontroller")
-
 private fun containsAny(value: String, terms: Iterable<String>): Boolean = terms.any { term ->
     val normalizedTerm = term.normalizedPolicyText()
     if (normalizedTerm.length <= 3 && normalizedTerm.all { it.isLetterOrDigit() }) {
@@ -219,8 +282,12 @@ private fun containsAny(value: String, terms: Iterable<String>): Boolean = terms
 private fun String.normalizedPolicyText(): String =
     lowercase(Locale.ROOT).replace('_', ' ').replace('-', ' ').replace(Regex("\\s+"), " ").trim()
 
-private fun sanitizeLabel(value: String): String =
-    value.replace(Regex("[^a-zA-Z0-9._:/ -]"), "?").take(80)
+private fun sanitizeLabel(value: String): String = value
+    .filterNot(Char::isISOControl)
+    .replace(Regex("\\s+"), " ")
+    .trim()
+    .take(80)
+    .ifBlank { "?" }
 
 private fun safeNumber(value: String?): String = value?.take(16)?.let {
     it.toDoubleOrNull()?.let { number ->

@@ -84,6 +84,8 @@ data class PhoneElement(
     val paintOrder: Int? = null,
     /** 被同窗口上层视图盖住的纯文字，只能读，任何动作都不能以它为目标 */
     val covered: Boolean = false,
+    /** Stable identity captured with the observation. It is intentionally opaque to callers. */
+    val stableIdentity: String? = null,
 )
 
 data class PhoneScreen(
@@ -105,6 +107,8 @@ data class PhoneScreen(
     val overlayReason: String? = null,
     /** 因判定被上层窗口或视图盖住而没有列出的元素个数 */
     val omittedCoveredCount: Int = 0,
+    /** Stable screen fingerprint captured with the observation. */
+    val stableIdentity: String? = null,
 )
 
 data class PhoneApp(val packageName: String, val label: String)
@@ -128,6 +132,12 @@ interface PhoneController {
 
     /** 读取当前屏幕上的元素，不包含本应用自己的悬浮窗 */
     suspend fun captureScreen(): PhoneScreen
+
+    /**
+     * Checks whether [snapshot] is still live without replacing the immutable observation or
+     * the service's node list. Implementations fail closed when they cannot prove freshness.
+     */
+    suspend fun isSnapshotCurrent(snapshot: PhoneScreen, target: PhoneElement? = null): Boolean = false
 
     /** JPEG 截图，长边不超过 [maxSide] */
     suspend fun screenshot(maxSide: Int): ByteArray
