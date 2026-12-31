@@ -28,7 +28,9 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.isVisibleIn
 import me.rerere.ai.ui.limitContext
+import me.rerere.ai.ui.withQuoteAnchor
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.assistant.AssistantStageLatencyLogger
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
@@ -637,7 +639,14 @@ internal suspend fun prepareChatMessages(
     }
     val projected = buildList {
         add(UIMessage.system(prompt = system).copy(isSynthetic = true))
-        addAll(ContextOffloadPolicy.apply(messages.limitContext(limit)).withContinuationHint())
+        val visibleMessages = ContextOffloadPolicy.apply(messages.limitContext(limit)).withContinuationHint()
+        addAll(visibleMessages.map { message ->
+            if (message.quote?.isVisibleIn(messages, limit) == true) {
+                message.withQuoteAnchor()
+            } else {
+                message.copy(quote = null)
+            }
+        })
     }
     // After reminders, injections and templates, before notices become synthetic user turns.
     val transformed = transform(projected)

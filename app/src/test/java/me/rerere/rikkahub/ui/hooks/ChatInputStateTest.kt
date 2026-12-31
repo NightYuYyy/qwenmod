@@ -4,6 +4,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.rikkahub.data.model.ChatDraft
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
@@ -104,6 +105,22 @@ class ChatInputStateTest {
         assertFalse(restoredAttachments.shouldDeleteFileOnRemove(image))
         assertTrue(restoredAttachments.shouldDeleteFileOnRemove(added))
         assertEquals(setOf(added.url), draft.ownedFileUrls())
+    }
+
+    @Test
+    fun `quote draft round trips through json`() {
+        val quote = MessageQuote(Uuid.random(), paragraphIndex = 0, quotedText = "quoted")
+        val state = ChatInputState().apply {
+            setMessageText("follow up")
+            setQuote(quote)
+        }
+
+        val restored = ChatInputState().apply {
+            restoreDraft(JsonInstant.decodeFromString<ChatDraft>(JsonInstant.encodeToString(state.toDraft())))
+        }
+
+        assertEquals(quote, restored.quote)
+        assertEquals("follow up", restored.textContent.text.toString())
     }
 
     @Test

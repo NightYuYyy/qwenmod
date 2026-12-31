@@ -49,4 +49,18 @@ class MarkdownParagraphsTest {
     fun `blank text yields nothing`() {
         assertEquals(emptyList<String>(), splitMarkdownParagraphs("\n \n"))
     }
+
+    @Test
+    fun `paragraph snapshots retain stable indexes and text`() {
+        val text = "first\n\nsecond\n\nthird"
+        assertEquals(
+            listOf(
+                MarkdownParagraphSnapshot(0, "first"),
+                MarkdownParagraphSnapshot(1, "second"),
+                MarkdownParagraphSnapshot(2, "third"),
+            ),
+            markdownParagraphSnapshots(text),
+        )
+        assertEquals(markdownParagraphSnapshots(text), markdownParagraphSnapshots(text))
+    }
 }

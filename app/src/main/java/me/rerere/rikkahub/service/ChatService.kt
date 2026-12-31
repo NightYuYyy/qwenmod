@@ -53,6 +53,7 @@ import me.rerere.ai.ui.RikkaCard
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.ai.ui.toNotificationSummary
 import me.rerere.ai.ui.toPlainTextSummary
@@ -880,8 +881,13 @@ class ChatService(
         }
     }
 
-    fun sendMessage(conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean = true) {
-        sendMessageWithAdmission(conversationId, content, answer)
+    fun sendMessage(
+        conversationId: Uuid,
+        content: List<UIMessagePart>,
+        answer: Boolean = true,
+        quote: MessageQuote? = null,
+    ) {
+        sendMessageWithAdmission(conversationId, content, answer, quote)
     }
 
     /**
@@ -891,6 +897,7 @@ class ChatService(
         conversationId: Uuid,
         content: List<UIMessagePart>,
         answer: Boolean = true,
+        quote: MessageQuote? = null,
     ): InputAdmissionDecision? {
         if (content.isEmptyInputMessage()) return null
         val session = sessionManager.getOrCreate(conversationId)
@@ -900,10 +907,12 @@ class ChatService(
             return when (val admission = decideInputAdmission(content, answer, phase)) {
                 is InputAdmissionDecision.Reject -> null
                 is InputAdmissionDecision.Steer -> {
+                    val steerText = quote?.anchorText(content.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
+                        ?: admission.text
                     if (phase == InputPhase.AwaitingApproval) {
-                        acceptApprovalSteerLocked(session, admission)
+                        acceptApprovalSteerLocked(session, admission.copy(text = steerText))
                     } else {
-                        session.inbox.enqueueSteer(admission.text, admission.timing)
+                        session.inbox.enqueueSteer(steerText, admission.timing)
                     }
                     admission
                 }
@@ -919,7 +928,7 @@ class ChatService(
                         session.inbox.resume()
                         if (hint == QueueHint.PAUSED) hint = QueueHint.NONE
                     }
-                    session.inbox.enqueue(content, answer, queueHint = hint)
+                    session.inbox.enqueue(content, answer, queueHint = hint, quote = quote)
                     dispatchInbox(conversationId)
                     if (hint == admission.hint) admission else admission.copy(hint = hint)
                 }
@@ -947,10 +956,13 @@ class ChatService(
                         return
                     }
                     val removed = session.inbox.remove(message.id) as? QueuedMessage ?: return
+                    val steerText = message.quote?.anchorText(
+                        message.parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+                    ) ?: admission.text
                     if (phase == InputPhase.AwaitingApproval) {
-                        acceptApprovalSteerLocked(session, admission)
+                        acceptApprovalSteerLocked(session, admission.copy(text = steerText))
                     } else {
-                        session.inbox.enqueueSteer(admission.text, admission.timing)
+                        session.inbox.enqueueSteer(steerText, admission.timing)
                     }
                     cleanupQueuedAttachments(removed)
                 }
@@ -1193,6 +1205,7 @@ class ChatService(
                                 role = MessageRole.USER,
                                 id = queued.id,
                                 parts = processedContent,
+                                quote = queued.quote,
                             ).toMessageNode(),
                     )
                 }
@@ -2405,13 +2418,14 @@ class ChatService(
     suspend fun editMessage(
         conversationId: Uuid,
         messageId: Uuid,
-        parts: List<UIMessagePart>
+        parts: List<UIMessagePart>,
+        quote: MessageQuote? = null,
     ) {
         if (parts.isEmptyInputMessage()) return
         val settings = settingsStore.awaitLoaded()
 
         mutate(conversationId) { conversation ->
-            conversation.editMessage(messageId, parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)))
+            conversation.editMessage(messageId, parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)), quote)
         }
     }
 

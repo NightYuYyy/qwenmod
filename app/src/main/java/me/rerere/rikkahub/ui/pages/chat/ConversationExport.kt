@@ -404,6 +404,11 @@ private fun buildMarkdownExport(
     }.forEach { message ->
         val role = if (message.role == MessageRole.USER) "**User**" else "**Assistant**"
         append("$role · *${message.createdAt.toJavaLocalDateTime().toLocalString()}*:\n\n")
+        message.quote?.let { quote ->
+            append("> Quoted reply:\n")
+            quote.truncatedText().lineSequence().forEach { line -> append("> $line\n") }
+            appendLine()
+        }
         message.parts.forEach { part ->
             when (part) {
                 is UIMessagePart.Text -> {

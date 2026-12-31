@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
@@ -358,17 +359,17 @@ class ChatVM(
      * @param content 消息内容
      * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
      */
-    fun handleMessageSend(content: List<UIMessagePart>,answer: Boolean = true) {
+    fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true, quote: MessageQuote? = inputState.quote) {
         if (content.isEmptyInputMessage()) return
 
-        chatService.sendMessage(_conversationId, content, answer)
+        chatService.sendMessage(_conversationId, content, answer, quote)
     }
 
-    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {
+    fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid, quote: MessageQuote? = inputState.quote) {
         if (parts.isEmptyInputMessage()) return
 
         viewModelScope.launch {
-            chatService.editMessage(_conversationId, messageId, parts)
+            chatService.editMessage(_conversationId, messageId, parts, quote)
         }
     }
 

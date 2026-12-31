@@ -71,6 +71,7 @@ import me.rerere.ai.ui.RikkaCardValidator
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
@@ -106,6 +107,7 @@ import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.openUrl
 import me.rerere.rikkahub.utils.urlDecode
+import kotlin.uuid.Uuid
 import me.rerere.ui.charts.ChartCard
 import me.rerere.ui.charts.ChartSpec
 import me.rerere.ui.webview.WebViewContentCache
@@ -132,6 +134,10 @@ fun ChatMessage(
     onClearTranslation: (UIMessage) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onQuote: ((MessageQuote) -> Unit)? = null,
+    onQuoteClick: (Uuid) -> Unit = {},
+    quoteEnabled: Boolean = true,
+    quoteDisabledReason: String? = null,
 ) {
     val message = node.messages[node.selectIndex]
     if (message.isContextCheckpoint) {
@@ -213,6 +219,8 @@ fun ChatMessage(
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
                 onUserMessageClick = if (message.role == MessageRole.USER) onEdit else null,
+                quote = message.quote,
+                onQuoteClick = onQuoteClick,
             )
 
             message.translation?.let { translation ->
@@ -275,6 +283,11 @@ fun ChatMessage(
             onSelectAndCopy = {
                 showSelectCopySheet = true
             },
+            onQuote = if (message.role == MessageRole.ASSISTANT && onQuote != null) {
+                { onQuote(MessageQuote(sourceMessageId = message.id, quotedText = message.toText())) }
+            } else null,
+            quoteEnabled = quoteEnabled,
+            quoteDisabledReason = quoteDisabledReason,
             isFavorite = isFavorite,
             onToggleFavorite = onToggleFavorite,
             onWebViewPreview = {
@@ -323,6 +336,8 @@ private fun MessagePartsBlock(
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onUserMessageClick: (() -> Unit)? = null,
+    quote: MessageQuote? = null,
+    onQuoteClick: (Uuid) -> Unit = {},
 ) {
     val context = LocalContext.current
     val navController = LocalNavController.current
@@ -363,6 +378,12 @@ private fun MessagePartsBlock(
 
     // Render parts in original order (group thinking/tool as chain-of-thought)
     val groupedParts = remember(parts) { parts.groupMessageParts() }
+    if (role == MessageRole.USER && quote != null) {
+        MessageQuoteBlock(
+            quote = quote,
+            onClick = { onQuoteClick(quote.sourceMessageId) },
+        )
+    }
     groupedParts.fastForEach { block ->
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {

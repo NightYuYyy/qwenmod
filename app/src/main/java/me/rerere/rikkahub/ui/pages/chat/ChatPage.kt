@@ -66,6 +66,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.MessageQuote
+import me.rerere.ai.ui.isVisibleIn
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.Delete01
@@ -451,10 +453,11 @@ virtualScreenActive = virtualScreenActive,
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
+                                quote = inputState.quote,
                             )
                         } else {
                             chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(inputState.getContents())
+                            vm.handleMessageSend(inputState.getContents(), quote = inputState.quote)
                         }
                         inputState.clearInput()
                     },
@@ -463,10 +466,11 @@ virtualScreenActive = virtualScreenActive,
                             vm.handleMessageEdit(
                                 parts = inputState.getContents(),
                                 messageId = inputState.editingMessage!!,
+                                quote = inputState.quote,
                             )
                         } else {
                             chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(content = inputState.getContents(), answer = false)
+                            vm.handleMessageSend(content = inputState.getContents(), answer = false, quote = inputState.quote)
                         }
                         inputState.clearInput()
                     },
@@ -503,6 +507,22 @@ virtualScreenActive = virtualScreenActive,
                 onEdit = {
                     inputState.editingMessage = it.id
                     inputState.setContents(it.parts)
+                    inputState.setQuote(it.quote)
+                },
+                onQuote = { quote: MessageQuote ->
+                    if (quote.isVisibleIn(conversation.currentMessages, assistant.contextMessageLimit)) {
+                        inputState.setQuote(quote)
+                    } else {
+                        toaster.show(stringResource(R.string.chat_quote_unavailable_context), type = ToastType.Warning)
+                    }
+                },
+                onQuoteClick = { sourceMessageId ->
+                    val index = conversation.messageNodes.indexOfFirst { node ->
+                        node.currentMessage.id == sourceMessageId
+                    }
+                    if (index >= 0) {
+                        scope.launch { chatListState.animateScrollToItem(index) }
+                    }
                 },
                 onForkMessage = {
                     if (forkTask.job?.isActive != true) {

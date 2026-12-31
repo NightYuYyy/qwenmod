@@ -15,6 +15,71 @@ import kotlin.uuid.Uuid
 
 // 公共消息抽象, 具体的Provider实现会转换为API接口需要的DTO
 @Serializable
+data class MessageQuote(
+    val sourceMessageId: Uuid,
+    val sourcePartIndex: Int? = null,
+    val paragraphIndex: Int? = null,
+    val quotedText: String,
+    val isPartial: Boolean = false,
+) {
+    companion object {
+        const val MAX_SNAPSHOT_LENGTH = 2_000
+    }
+
+    val isEmpty: Boolean
+        get() = quotedText.isBlank()
+
+    fun truncatedText(maxLength: Int = MAX_SNAPSHOT_LENGTH): String =
+        quotedText.trim().truncateWithEllipsis(maxLength)
+
+    /** A compact anchor that travels with the current user turn without replaying the source answer. */
+    fun anchorText(userText: String): String {
+        val paragraph = paragraphIndex?.let { "paragraph ${it + 1}" }
+            ?: sourcePartIndex?.let { "part ${it + 1}" }
+            ?: "reply"
+        val quote = truncatedText().lineSequence().joinToString("\n") { "> $it" }
+        return buildString {
+            append("Quote from the previous assistant ")
+            append(paragraph)
+            append(":\n")
+            append(quote)
+            if (userText.isNotBlank()) {
+                append("\n\n")
+                append(userText)
+            }
+        }
+    }
+}
+
+private fun String.truncateWithEllipsis(maxLength: Int): String {
+    if (maxLength <= 0) return ""
+    if (length <= maxLength) return this
+    if (maxLength == 1) return "…"
+    return take(maxLength - 1).trimEnd() + "…"
+}
+
+/** Returns the messages that can be sent to the model under the normal context policy. */
+fun List<UIMessage>.visibleContext(limit: Int): List<UIMessage> = limitContext(limit)
+
+fun MessageQuote.isVisibleIn(messages: List<UIMessage>, limit: Int): Boolean =
+    messages.visibleContext(limit).any { it.id == sourceMessageId && it.role == MessageRole.ASSISTANT }
+
+/** Inject only the quote anchor into a request copy. The persisted message remains unchanged. */
+fun UIMessage.withQuoteAnchor(): UIMessage {
+    val quote = quote ?: return this
+    if (role != MessageRole.USER || quote.isEmpty) return this
+    val text = parts.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+    val anchor = quote.anchorText(text)
+    val firstText = parts.indexOfFirst { it is UIMessagePart.Text }
+    val anchored = if (firstText >= 0) {
+        parts.toMutableList().also { it[firstText] = UIMessagePart.Text(anchor) }
+    } else {
+        listOf(UIMessagePart.Text(anchor)) + parts
+    }
+    return copy(parts = anchored, quote = null, isSynthetic = true)
+}
+
+@Serializable
 data class UIMessage(
     val id: Uuid = Uuid.random(),
     val role: MessageRole,
@@ -39,6 +104,7 @@ data class UIMessage(
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
+    val quote: MessageQuote? = null,
     /** True when the provider stream ended after yielding a partial assistant reply. */
     val streamInterrupted: Boolean = false,
 ) {

@@ -3,6 +3,16 @@ package me.rerere.rikkahub.ui.components.message
 private val ListMarkerRegex = Regex("^ {0,3}([-*+]|\\d{1,9}[.)])\\s")
 private val FenceRegex = Regex("^ {0,3}(`{3,}|~{3,})")
 
+data class MarkdownParagraphSnapshot(
+    val index: Int,
+    val text: String,
+)
+
+fun markdownParagraphSnapshots(text: String): List<MarkdownParagraphSnapshot> =
+    splitMarkdownParagraphs(text).mapIndexed { index, paragraph ->
+        MarkdownParagraphSnapshot(index = index, text = paragraph)
+    }
+
 /**
  * 把 Markdown 按空行拆成段落，用于把一条助手回复拆成多个气泡显示。
  *

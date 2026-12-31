@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.MessageQuote
 import kotlin.uuid.Uuid
 
 /**
@@ -15,6 +16,7 @@ data class ChatDraft(
     val editingMessageId: Uuid? = null,
     val editingParts: List<UIMessagePart>? = null,
     val editingReasoning: String? = null,
+    val quote: MessageQuote? = null,
 ) {
     fun isEmpty(): Boolean = text.isBlank() && parts.isEmpty() && editingMessageId == null
 
@@ -24,6 +26,6 @@ data class ChatDraft(
     /** 被编辑的消息已经不在了：保留输入的文字和新加的附件，退出编辑 */
     fun withoutEditing(): ChatDraft {
         val original = editingParts.orEmpty()
-        return ChatDraft(text = text, parts = parts.filter { it !in original })
+        return ChatDraft(text = text, parts = parts.filter { it !in original }, quote = quote)
     }
 }

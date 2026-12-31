@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.localFileUrls
@@ -21,6 +22,7 @@ sealed interface InboxItem {
 data class QueuedMessage(
     override val id: Uuid = Uuid.random(),
     val parts: List<UIMessagePart>,
+    val quote: MessageQuote? = null,
     val answer: Boolean = true,
     val isEditing: Boolean = false,
     // 等结果的一方，只在内存里；撤回或移交给对话时得到 null
@@ -211,6 +213,7 @@ class ConversationInbox {
         reply: CompletableDeferred<String?>? = null,
         assistantOwned: Boolean = false,
         queueHint: QueueHint = QueueHint.NONE,
+        quote: MessageQuote? = null,
     ): Uuid? {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
@@ -218,6 +221,7 @@ class ConversationInbox {
         }
         val message = QueuedMessage(
             parts = parts.toList(),
+            quote = quote,
             answer = answer,
             reply = reply,
             assistantOwned = assistantOwned,

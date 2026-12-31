@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.rikkahub.data.model.ChatDraft
 import kotlin.uuid.Uuid
 
@@ -14,6 +15,7 @@ class ChatInputState {
     val textContent = TextFieldState()
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
+    var quote by mutableStateOf<MessageQuote?>(null)
 
     /** 编辑中的消息允许改思考内容时不为 null，见 [setContents] */
     var editingReasoning by mutableStateOf<TextFieldState?>(null)
@@ -44,6 +46,7 @@ class ChatInputState {
         editingReasoning = null
         editingParts = null
         editingAttachmentUrls = emptySet()
+        quote = null
     }
 
     fun isEditing() = editingMessage != null
@@ -64,6 +67,7 @@ class ChatInputState {
         editingMessageId = editingMessage,
         editingParts = editingParts.takeIf { editingMessage != null },
         editingReasoning = editingReasoning?.text?.toString(),
+        quote = quote,
     )
 
     fun restoreDraft(draft: ChatDraft) {
@@ -73,10 +77,15 @@ class ChatInputState {
         editingParts = draft.editingParts
         editingAttachmentUrls = draft.editingParts.orEmpty().mapNotNull { it.attachmentUrlOrNull() }.toSet()
         editingReasoning = draft.editingReasoning?.let { TextFieldState(it) }
+        quote = draft.quote
     }
 
     fun setMessageText(text: String) {
         textContent.setTextAndPlaceCursorAtEnd(text)
+    }
+
+    fun setQuote(value: MessageQuote?) {
+        quote = value
     }
 
     // 追加到已有文本之后；已有内容且不以换行结尾时自动补一个换行

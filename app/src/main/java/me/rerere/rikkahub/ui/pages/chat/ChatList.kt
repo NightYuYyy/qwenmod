@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.res.stringResource
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
@@ -62,8 +63,10 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
-import me.rerere.rikkahub.R
+import me.rerere.ai.ui.MessageQuote
+import me.rerere.ai.ui.isVisibleIn
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -119,6 +122,8 @@ fun ChatList(
     onJumpToMessage: (Int) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onQuote: ((MessageQuote) -> Unit)? = null,
+    onQuoteClick: (Uuid) -> Unit = {},
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
 ) {
@@ -186,6 +191,8 @@ fun ChatList(
                 onClearTranslation = onClearTranslation,
                 onToolApproval = onToolApproval,
                 onToolAnswer = onToolAnswer,
+                onQuote = onQuote,
+                onQuoteClick = onQuoteClick,
                 onToggleFavorite = onToggleFavorite,
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
                 selectionState = selectionState,
@@ -261,6 +268,8 @@ private fun ChatListNormal(
     onClearTranslation: (UIMessage) -> Unit,
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    onQuote: ((MessageQuote) -> Unit)?,
+    onQuoteClick: (Uuid) -> Unit,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     selectionState: ChatSelectionState,
@@ -488,7 +497,21 @@ private fun ChatListNormal(
                             onClearTranslation = onClearTranslation,
                             onToolApproval = onToolApproval,
                             onToolAnswer = onToolAnswer,
+                            onQuote = onQuote,
+                            onQuoteClick = onQuoteClick,
                             lastMessage = index == lastMessageIndex,
+                            quoteEnabled = node.currentMessage.role != me.rerere.ai.core.MessageRole.ASSISTANT ||
+                                (assistant != null && MessageQuote(node.currentMessage.id, quotedText = "").isVisibleIn(
+                                    conversation.currentMessages,
+                                    assistant.contextMessageLimit,
+                                )),
+                            quoteDisabledReason = if (
+                                node.currentMessage.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
+                                (assistant == null || !MessageQuote(node.currentMessage.id, quotedText = "").isVisibleIn(
+                                    conversation.currentMessages,
+                                    assistant.contextMessageLimit,
+                                ))
+                            ) stringResource(R.string.chat_quote_unavailable_context) else null,
                         )
                     }
                     if (onContinueDraft != null && !loading && !selectionState.selecting &&
