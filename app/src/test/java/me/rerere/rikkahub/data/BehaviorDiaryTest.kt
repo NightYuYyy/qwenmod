@@ -1,13 +1,19 @@
 package me.rerere.rikkahub.data
 
+import android.content.Intent
 import me.rerere.rikkahub.service.BehaviorDiaryScheduler
 import me.rerere.rikkahub.service.buildBehaviorDiaryPrompt
+import me.rerere.rikkahub.service.chooseBehaviorDiaryTarget
+import me.rerere.rikkahub.service.isBehaviorDiaryTimeChange
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlin.uuid.Uuid
 
 class BehaviorDiaryTest {
     @Test
@@ -60,6 +66,58 @@ class BehaviorDiaryTest {
         val after = Instant.parse("2026-12-31T15:00:00Z").toEpochMilli()
         val nextDate = BehaviorDiaryScheduler.nextTriggerAt(after, 22 * 60 + 30, zone)
         assertEquals(LocalDate.of(2027, 1, 1), Instant.ofEpochMilli(nextDate).atZone(zone).toLocalDate())
+    }
+
+    @Test
+    fun consecutiveSchedulesCarryTheNextDateAndDeliverOncePerDay() {
+        val zone = ZoneOffset.ofHours(8)
+        val first = BehaviorDiaryScheduler.nextSchedule(
+            Instant.parse("2026-12-31T13:00:00Z").toEpochMilli(),
+            22 * 60 + 30,
+            zone,
+        )
+        val second = BehaviorDiaryScheduler.nextSchedule(first.triggerAt + 1, 22 * 60 + 30, zone)
+
+        assertEquals(LocalDate.of(2026, 12, 31), first.date)
+        assertEquals(LocalDate.of(2027, 1, 1), second.date)
+        assertNotEquals(first.date, second.date)
+        assertTrue(shouldDeliverBehaviorDiary(first.date, first.date, null))
+        assertFalse(shouldDeliverBehaviorDiary(first.date, first.date, first.date))
+        assertTrue(shouldDeliverBehaviorDiary(second.date, second.date, first.date))
+    }
+
+    @Test
+    fun missingPermissionAndNoDataRemainVisibleByDefault() {
+        assertFalse(BehaviorDiaryPrefs.DEFAULT_SKIP_WHEN_NO_DATA)
+        assertFalse(shouldSkipBehaviorDiaryNoData(hasData = false, skipWhenNoData = false))
+        assertTrue(shouldSkipBehaviorDiaryNoData(hasData = false, skipWhenNoData = true))
+        assertFalse(shouldSkipBehaviorDiaryNoData(hasData = true, skipWhenNoData = true))
+    }
+
+    @Test
+    fun fallbackConversationIsUsedWhenConfiguredSelectionIsUnavailable() {
+        val configured = Uuid.parse("00000000-0000-0000-0000-000000000001")
+        val fallback = Uuid.parse("00000000-0000-0000-0000-000000000002")
+
+        assertEquals(fallback, chooseBehaviorDiaryTarget(configured, fallback) { false })
+        assertEquals(configured, chooseBehaviorDiaryTarget(configured, fallback) { true })
+        assertEquals(fallback, chooseBehaviorDiaryTarget(null, fallback) { true })
+    }
+
+    @Test
+    fun timeChangesUseTheDiaryReceiverWithoutChangingBootReceiverSemantics() {
+        assertTrue(isBehaviorDiaryTimeChange(Intent.ACTION_TIME_CHANGED))
+        assertTrue(isBehaviorDiaryTimeChange(Intent.ACTION_TIMEZONE_CHANGED))
+        assertFalse(isBehaviorDiaryTimeChange(Intent.ACTION_BOOT_COMPLETED))
+        assertFalse(isBehaviorDiaryTimeChange(Intent.ACTION_MY_PACKAGE_REPLACED))
+    }
+
+    @Test
+    fun clearingSummariesKeepsTheSameDaySendGuard() {
+        val today = LocalDate.of(2026, 12, 31)
+        val summary = BehaviorDiarySummary(today.toString(), totalForegroundMs = 1L)
+        assertTrue(clearBehaviorDiarySummaries(listOf(summary)).isEmpty())
+        assertFalse(shouldDeliverBehaviorDiary(today, today, today))
     }
 
     @Test

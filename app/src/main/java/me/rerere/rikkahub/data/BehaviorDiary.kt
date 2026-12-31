@@ -111,7 +111,6 @@ object BehaviorDiaryStore {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(KEY_SUMMARIES)
             .apply()
-        BehaviorDiaryPrefs.clearLastSent(context)
     }
 }
 
@@ -123,8 +122,10 @@ object BehaviorDiaryPrefs {
     private const val KEY_SKIP_NO_DATA = "skip_no_data"
     private const val KEY_RETENTION_DAYS = "retention_days"
     private const val KEY_LAST_SENT_DATE = "last_sent_date"
+    private const val KEY_SCHEDULED_DATE = "scheduled_date"
     const val DEFAULT_SEND_MINUTES = 22 * 60 + 30
     const val DEFAULT_RETENTION_DAYS = 30
+    const val DEFAULT_SKIP_WHEN_NO_DATA = false
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -159,7 +160,8 @@ object BehaviorDiaryPrefs {
         prefs(context).edit().putString(KEY_TARGET, value.trim()).apply()
     }
 
-    fun skipWhenNoData(context: Context): Boolean = prefs(context).getBoolean(KEY_SKIP_NO_DATA, true)
+    fun skipWhenNoData(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SKIP_NO_DATA, DEFAULT_SKIP_WHEN_NO_DATA)
 
     fun setSkipWhenNoData(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_SKIP_NO_DATA, value).apply()
@@ -182,7 +184,29 @@ object BehaviorDiaryPrefs {
         prefs(context).edit().remove(KEY_LAST_SENT_DATE).apply()
     }
 
+    fun scheduledDate(context: Context): String? = prefs(context).getString(KEY_SCHEDULED_DATE, null)
+
+    fun setScheduledDate(context: Context, date: String) {
+        prefs(context).edit().putString(KEY_SCHEDULED_DATE, date).apply()
+    }
+
+    fun clearScheduledDate(context: Context) {
+        prefs(context).edit().remove(KEY_SCHEDULED_DATE).apply()
+    }
+
     fun skipToday(context: Context) {
         markSent(context, LocalDate.now().toString())
     }
 }
+
+internal fun shouldDeliverBehaviorDiary(
+    today: LocalDate,
+    scheduledDate: LocalDate?,
+    lastSentDate: LocalDate?,
+): Boolean = (scheduledDate == null || scheduledDate == today) && lastSentDate != today
+
+internal fun shouldSkipBehaviorDiaryNoData(hasData: Boolean, skipWhenNoData: Boolean): Boolean =
+    !hasData && skipWhenNoData
+
+internal fun clearBehaviorDiarySummaries(summaries: List<BehaviorDiarySummary>): List<BehaviorDiarySummary> =
+    emptyList()

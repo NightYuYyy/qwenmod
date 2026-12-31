@@ -38,9 +38,13 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "BehaviorDiary"
 private const val ACTION_BEHAVIOR_DIARY = "me.rerere.rikkahub.action.BEHAVIOR_DIARY"
-private const val EXTRA_DATE = "date"
 private const val REQUEST_CODE = 0x4244
 private val behaviorDiaryDeliveryLock = Mutex()
+
+internal data class BehaviorDiarySchedule(
+    val triggerAt: Long,
+    val date: LocalDate,
+)
 
 internal object BehaviorDiaryScheduler {
     fun sync(context: Context, now: Long = System.currentTimeMillis()) {
@@ -49,21 +53,30 @@ internal object BehaviorDiaryScheduler {
             return
         }
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val triggerAt = nextTriggerAt(
+        val schedule = nextSchedule(
             now = now,
             sendMinutes = BehaviorDiaryPrefs.sendTimeMinutes(context),
             zone = ZoneId.systemDefault(),
         )
+        BehaviorDiaryPrefs.setScheduledDate(context, schedule.date.toString())
         val pending = pendingIntent(context)
         runCatching {
             val canExact = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
             if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending)
             } else {
                 // Diary still works without the special exact-alarm access, with normal idle jitter.
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pending)
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending)
             }
         }.onFailure { Log.w(TAG, "schedule failed", it) }
+    }
+
+    internal fun nextSchedule(now: Long, sendMinutes: Int, zone: ZoneId): BehaviorDiarySchedule {
+        val triggerAt = nextTriggerAt(now, sendMinutes, zone)
+        return BehaviorDiarySchedule(
+            triggerAt = triggerAt,
+            date = LocalDate.ofInstant(java.time.Instant.ofEpochMilli(triggerAt), zone),
+        )
     }
 
     internal fun nextTriggerAt(now: Long, sendMinutes: Int, zone: ZoneId): Long {
@@ -78,6 +91,7 @@ internal object BehaviorDiaryScheduler {
     }
 
     fun cancel(context: Context) {
+        BehaviorDiaryPrefs.clearScheduledDate(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
         val pending = PendingIntent.getBroadcast(
             context,
@@ -94,7 +108,6 @@ internal object BehaviorDiaryScheduler {
         REQUEST_CODE,
         Intent(context, BehaviorDiaryReceiver::class.java).apply {
             action = ACTION_BEHAVIOR_DIARY
-            putExtra(EXTRA_DATE, LocalDate.now().toString())
         },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -108,7 +121,7 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 behaviorDiaryDeliveryLock.withLock {
-                    deliver(appContext, intent.getStringExtra(EXTRA_DATE))
+                    deliver(appContext)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "delivery failed", t)
@@ -119,17 +132,24 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
         }
     }
 
-    private suspend fun deliver(context: Context, scheduledDate: String?) {
+    private suspend fun deliver(context: Context) {
         if (!BehaviorDiaryPrefs.enabled(context)) return
         val today = LocalDate.now()
         val date = today.toString()
-        // A stale RTC alarm after a manual clock/time-zone change must not backfill another day.
-        if (scheduledDate != null && scheduledDate != date) return
-        if (BehaviorDiaryPrefs.lastSentDate(context) == date) return
+        // The date is persisted when the alarm is scheduled. PendingIntent extras are intentionally
+        // date-free so the same alarm identity remains valid after the receiver schedules tomorrow.
+        val scheduledDate = BehaviorDiaryPrefs.scheduledDate(context)
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val lastSentDate = BehaviorDiaryPrefs.lastSentDate(context)
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        if (!me.rerere.rikkahub.data.shouldDeliverBehaviorDiary(today, scheduledDate, lastSentDate)) return
 
         val summary = collectSummary(context, today)
         BehaviorDiaryStore.save(context, summary, BehaviorDiaryPrefs.retentionDays(context))
-        val skip = !summary.hasData && BehaviorDiaryPrefs.skipWhenNoData(context)
+        val skip = me.rerere.rikkahub.data.shouldSkipBehaviorDiaryNoData(
+            hasData = summary.hasData,
+            skipWhenNoData = BehaviorDiaryPrefs.skipWhenNoData(context),
+        )
         if (skip || !WakePrefs.aiMessageEnabled(context)) {
             // The global wake gate is intentionally respected. The summary remains local and no
             // background AI request is made while the gate is off.
@@ -142,10 +162,9 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
         val fallback = CompanionPrefs.dailyConversationId(context)
         val configured = BehaviorDiaryPrefs.targetConversationId(context)
             .let { raw -> runCatching { Uuid.parse(raw) }.getOrNull() }
-        val target = if (configured != null && chatService.getConversation(configured) != null) {
-            configured
-        } else {
-            fallback
+        val configuredAvailable = configured?.let { chatService.getConversation(it) != null } == true
+        val target = chooseBehaviorDiaryTarget(configured, fallback) { id ->
+            id == configured && configuredAvailable
         }
         chatService.ensureConversationLoaded(target)
         chatService.postNotice(
@@ -200,6 +219,23 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
         }
         val appNames = foreground.keys.associateWith { resolveAppName(context.packageManager, it) }
         return BehaviorDiaryCalculator.summarize(date, foreground, events, appNames)
+    }
+}
+
+internal fun chooseBehaviorDiaryTarget(
+    configured: Uuid?,
+    fallback: Uuid,
+    exists: (Uuid) -> Boolean,
+): Uuid = configured?.takeIf(exists) ?: fallback
+
+internal fun isBehaviorDiaryTimeChange(action: String?): Boolean =
+    action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED
+
+class BehaviorDiaryTimeReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (!isBehaviorDiaryTimeChange(intent.action)) return
+        runCatching { BehaviorDiaryScheduler.sync(context.applicationContext) }
+            .onFailure { Log.w(TAG, "reschedule after time change failed", it) }
     }
 }
 
