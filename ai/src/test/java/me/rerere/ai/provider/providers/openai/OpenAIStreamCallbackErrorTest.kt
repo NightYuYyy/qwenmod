@@ -9,6 +9,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -54,6 +55,34 @@ class OpenAIStreamCallbackErrorTest {
         assertEquals("Response stream closed before a terminal event", error.message)
     }
 
+    @Test
+    fun `explicit decoder callback errors propagate through both OpenAI callback flows`() {
+        val chat = ChatCompletionsAPI(
+            sseClient("""{"error":{"message":"chat callback failed"}}"""),
+            fixedKeyRoulette(),
+        )
+        val setting = ProviderSetting.OpenAI(
+            apiKey = "test-key",
+            baseUrl = "https://example.com/v1",
+        )
+        val chatError = assertThrows(HttpException::class.java) {
+            collect { chat.streamText(setting, messages, params) }
+        }
+        assertEquals("chat callback failed", chatError.message)
+
+        val responses = ResponseAPI(
+            sseClient("""{"type":"error","message":"responses callback failed"}"""),
+        )
+        val endpoint = ResponsesEndpoint(
+            url = "https://example.com/v1/responses",
+            configureRequest = {},
+        )
+        val responsesError = assertThrows(HttpException::class.java) {
+            collect { responses.streamText(endpoint, messages, params) }
+        }
+        assertEquals("responses callback failed", responsesError.message)
+    }
+
     private fun collect(stream: suspend () -> Flow<StreamChunk>) = runBlocking {
         withTimeout(5_000) { stream().toList() }
     }
@@ -66,6 +95,18 @@ class OpenAIStreamCallbackErrorTest {
                 .code(200)
                 .message("")
                 .body("".toResponseBody("text/event-stream".toMediaType()))
+                .build()
+        }
+        .build()
+
+    private fun sseClient(data: String) = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_2)
+                .code(200)
+                .message("")
+                .body("data: $data\n\n".toResponseBody("text/event-stream".toMediaType()))
                 .build()
         }
         .build()

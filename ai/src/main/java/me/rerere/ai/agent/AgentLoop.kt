@@ -195,11 +195,15 @@ internal class AgentLoop(
         var latest = stepStart
         var lastPreview: UIMessage? = null
         var firstChunk: TimeMark? = null
-        val retry = request.retry.copy(retryOn = { firstChunk == null && request.retry.retryOn(it) })
+        var meaningfulContentObserved = false
+        var recoverableTerminalObserved = false
+        val retry = request.retry.copy(retryOn = {
+            !meaningfulContentObserved && !recoverableTerminalObserved && request.retry.retryOn(it)
+        })
         var interrupted = false
         var interruptionEmitted = false
         suspend fun emitInterruption() {
-            if (firstChunk == null || interruptionEmitted) return
+            if (!meaningfulContentObserved || recoverableTerminalObserved || interruptionEmitted) return
             val partial = lastPreview ?: latest
             val cleaned = partial.copy(
                 parts = partial.parts.filterNot { it is UIMessagePart.Tool && !it.isExecuted },
@@ -228,6 +232,8 @@ internal class AgentLoop(
                                         attempt = attempt.guardOutputLimit(chunk.finishReason, base.parts.size)
                                     }
                                     latest = attempt
+                                    if (chunk.isMeaningfulAssistantContent()) meaningfulContentObserved = true
+                                    if (chunk is StreamChunk.Finish) recoverableTerminalObserved = true
                                     lastPreview = preview(
                                         attempt.withStepStats(base, mark.elapsedNow()),
                                         newPartsFrom = base.parts.size,
@@ -545,6 +551,22 @@ private fun UIMessagePart.Tool.isTruncated() = metadata?.get(TRUNCATED_INPUT) ==
 
 private fun UIMessagePart?.isModelsTurn() =
     (this is UIMessagePart.Tool && isExecuted) || this is UIMessagePart.Notice
+
+/**
+ * Events that carry an actual assistant contribution. Structural, metadata, image and terminal events are
+ * deliberately excluded so they cannot disable a safe network retry or mark a stream as interrupted.
+ */
+private fun StreamChunk.isMeaningfulAssistantContent(): Boolean = when (this) {
+    is StreamChunk.TextDelta -> text.isNotEmpty()
+    is StreamChunk.ReasoningDelta -> text.isNotEmpty()
+    is StreamChunk.ToolCallStart -> toolName.isNotEmpty()
+    is StreamChunk.ToolCallDelta -> toolNameDelta.isNotEmpty() || inputDelta.isNotEmpty()
+    is StreamChunk.ToolCallOutput -> output.isNotEmpty()
+    is StreamChunk.ServerToolStart -> toolName.isNotEmpty() || input != null
+    is StreamChunk.ServerToolInputDelta -> inputDelta.isNotEmpty()
+    is StreamChunk.ServerToolEnd -> input != null || output != null
+    else -> false
+}
 
 private fun errorOutput(error: String, extra: JsonObject? = null): List<UIMessagePart> =
     listOf(UIMessagePart.Text(buildJsonObject {

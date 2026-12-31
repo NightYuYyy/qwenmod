@@ -11,8 +11,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.core.Tool
@@ -32,6 +34,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import kotlin.time.Duration.Companion.ZERO
 
 class AgentLoopTest {
     private val model = Model(modelId = "test-model")
@@ -652,6 +655,10 @@ class AgentLoopTest {
         val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
         assertEquals(listOf("partial"), interrupted.texts())
         assertTrue(interrupted.streamInterrupted)
+        assertEquals(1, events.messageIds().size)
+        assertEquals(1, events.count {
+            it is AgentEvent.MessageUpdated && it.message.streamInterrupted
+        })
     }
 
     @Test
@@ -668,6 +675,84 @@ class AgentLoopTest {
         assertEquals(1, retrying.attempt.retry)
         assertEquals(listOf("full"), events.finished().message.texts())
         assertEquals(2, provider.requests.size)
+    }
+
+    @Test
+    fun `stream retry eligibility matrix ignores non-content events`() = runTest {
+        data class Case(
+            val name: String,
+            val shouldRetry: Boolean,
+            val firstStream: suspend FlowCollector<StreamChunk>.() -> Unit,
+        )
+
+        val cases = listOf(
+            Case("metadata-only", true) {
+                emit(StreamChunk.ReasoningStart("reasoning", metadata = buildJsonObject {
+                    put("signature", "metadata")
+                }))
+            },
+            Case("empty-content", true) {
+                emit(StreamChunk.TextStart("text"))
+                emit(StreamChunk.TextDelta("text", ""))
+                emit(StreamChunk.TextEnd("text"))
+            },
+            Case("image-only", true) {
+                emit(StreamChunk.ImageStart("image"))
+                emit(StreamChunk.ImageDelta("image", "AAA"))
+                emit(StreamChunk.ImageEnd("image"))
+            },
+            Case("role-only", true) {
+                emit(StreamChunk.TextStart("role-only"))
+            },
+            Case("normal-finish", false) {
+                finish()
+            },
+            Case("partial-text", false) {
+                text("partial")
+            },
+        )
+
+        cases.forEach { case ->
+            val candidate = FakeProvider()
+            candidate.stream {
+                case.firstStream(this)
+                throw IOException("connection reset")
+            }
+            candidate.stream {
+                text("recovered")
+                finish()
+            }
+            val events = mutableListOf<AgentEvent>()
+            val failure = runCatching {
+                runAgent(
+                    AgentRequest(
+                        provider = candidate,
+                        providerSetting = ProviderSetting.OpenAI(),
+                        messages = listOf(UIMessage.user("hi")),
+                        tools = { emptyList() },
+                        stream = true,
+                        retry = RetryPolicy(maxRetries = 1, initialDelay = ZERO),
+                    ),
+                    RecordingHooks(model),
+                ).collect { events += it }
+            }.exceptionOrNull()
+
+            if (case.shouldRetry) {
+                assertNull("${case.name} should recover", failure)
+                assertEquals("${case.name} should retry once", 2, candidate.requests.size)
+                assertEquals(listOf("recovered"), events.finished().message.texts())
+            } else {
+                assertTrue("${case.name} should propagate the callback error", failure is IOException)
+                assertEquals("${case.name} must not retry", 1, candidate.requests.size)
+                val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>()
+                    .any { it.message.streamInterrupted }
+                assertEquals(
+                    "${case.name} interruption state",
+                    case.name == "partial-text",
+                    interrupted,
+                )
+            }
+        }
     }
 
     @Test
