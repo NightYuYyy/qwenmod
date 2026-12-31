@@ -143,6 +143,8 @@ class NotificationSilencePolicyTest {
         assertFalse(old.systemAudible)
         coordinator.onVoiceSessionAudibilityChanged(token, true)
         assertTrue(coordinator.notificationPresence.value.systemAudible)
+        coordinator.onVoiceSessionAudibilityChanged(token, false)
+        assertFalse(coordinator.notificationPresence.value.systemAudible)
         coordinator.onVoiceSessionConversationBound(token, otherConversation)
         val current = coordinator.notificationPresence.value
 
