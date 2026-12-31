@@ -315,6 +315,7 @@ private fun ChatPageContent(
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
+    val quoteUnavailableContextMessage = stringResource(R.string.chat_quote_unavailable_context)
     val workspaceRepository: WorkspaceRepository = koinInject()
     val virtualScreenManager: VirtualScreenManager = koinInject()
     val virtualScreenActive by virtualScreenManager.sessionActive.collectAsStateWithLifecycle()
@@ -507,13 +508,13 @@ virtualScreenActive = virtualScreenActive,
                 onEdit = {
                     inputState.editingMessage = it.id
                     inputState.setContents(it.parts)
-                    inputState.setQuote(it.quote)
+                    inputState.updateQuote(it.quote)
                 },
                 onQuote = { quote: MessageQuote ->
                     if (quote.isVisibleIn(conversation.currentMessages, assistant.contextMessageLimit)) {
-                        inputState.setQuote(quote)
+                        inputState.updateQuote(quote)
                     } else {
-                        toaster.show(stringResource(R.string.chat_quote_unavailable_context), type = ToastType.Warning)
+                        toaster.show(quoteUnavailableContextMessage, type = ToastType.Warning)
                     }
                 },
                 onQuoteClick = { sourceMessageId ->
@@ -521,7 +522,7 @@ virtualScreenActive = virtualScreenActive,
                         node.currentMessage.id == sourceMessageId
                     }
                     if (index >= 0) {
-                        scope.launch { chatListState.animateScrollToItem(index) }
+                        scope.launch { chatListState.requestScrollToItem(index) }
                     }
                 },
                 onForkMessage = {

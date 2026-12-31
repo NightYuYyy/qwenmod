@@ -49,11 +49,11 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.RikkaCard
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.ai.ui.toNotificationSummary
 import me.rerere.ai.ui.toPlainTextSummary
@@ -65,8 +65,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.assistant.AssistantStageLatencyLogger
 import me.rerere.rikkahub.assistant.indicatesToolFailure
 import me.rerere.rikkahub.conversationIntent
-import me.rerere.rikkahub.utils.NotificationUtil
-import me.rerere.rikkahub.utils.sendNotification
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
@@ -119,6 +117,8 @@ import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.utils.NotificationUtil
+import me.rerere.rikkahub.utils.sendNotification
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.tts.provider.TTSManager
@@ -907,8 +907,9 @@ class ChatService(
             return when (val admission = decideInputAdmission(content, answer, phase)) {
                 is InputAdmissionDecision.Reject -> null
                 is InputAdmissionDecision.Steer -> {
-                    val steerText = quote?.anchorText(content.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
-                        ?: admission.text
+                    val steerText =
+                        quote?.anchorText(content.filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text })
+                            ?: admission.text
                     if (phase == InputPhase.AwaitingApproval) {
                         acceptApprovalSteerLocked(session, admission.copy(text = steerText))
                     } else {
@@ -1169,7 +1170,7 @@ class ChatService(
                         }
                         val ack = UIMessage(
                             role = MessageRole.ASSISTANT,
-                            parts = listOf(UIMessagePart.Text("已为下一轮启用${targetLabel}，仅下一轮生效。")),
+                            parts = listOf(UIMessagePart.Text("已为下一轮启用$targetLabel，仅下一轮生效。")),
                         )
                         session.update { it.copy(messageNodes = it.messageNodes + ack.toMessageNode()) }
                         session.flush()
@@ -1458,7 +1459,9 @@ class ChatService(
             else -> ToolApprovalState.Denied(reason)
         }
         session.launchToolApproval(
-            toolCallId, decision, _generationDoneFlow,
+            toolCallId,
+            decision,
+            _generationDoneFlow,
             hideFromFloatingOverlay = fromVoiceOverlay,
             createJob = { keepAlive, block -> launchGenerationJob(conversationId, keepAlive, block = block) },
             initialize = { ensureInitialized(session) },
@@ -2425,7 +2428,11 @@ class ChatService(
         val settings = settingsStore.awaitLoaded()
 
         mutate(conversationId) { conversation ->
-            conversation.editMessage(messageId, parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)), quote)
+            conversation.editMessage(
+                messageId,
+                parts.replaceUserRegexes(settings.getStoredAssistantOf(conversation)),
+                quote
+            )
         }
     }
 

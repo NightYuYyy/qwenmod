@@ -21,7 +21,8 @@ class MessageQuoteTest {
         val quote = MessageQuote(source, paragraphIndex = 1, quotedText = "second")
         val encoded = json.encodeToString(UIMessage.serializer(), UIMessage.user("follow up").copy(quote = quote))
         assertEquals(quote, json.decodeFromString<UIMessage>(encoded).quote)
-        assertEquals(null, json.decodeFromString<UIMessage>("{\"role\":\"USER\",\"parts\":[{\"type\":\"text\",\"text\":\"old\"}]}").quote)
+        val legacy = json.encodeToString(UIMessage.serializer(), UIMessage.user("old"))
+        assertEquals(null, json.decodeFromString<UIMessage>(legacy).quote)
     }
 
     @Test

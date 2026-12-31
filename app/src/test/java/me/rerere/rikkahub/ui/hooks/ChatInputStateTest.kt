@@ -3,8 +3,8 @@ package me.rerere.rikkahub.ui.hooks
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.MessageQuote
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.ChatDraft
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.Assert.assertEquals
@@ -112,7 +112,7 @@ class ChatInputStateTest {
         val quote = MessageQuote(Uuid.random(), paragraphIndex = 0, quotedText = "quoted")
         val state = ChatInputState().apply {
             setMessageText("follow up")
-            setQuote(quote)
+            updateQuote(quote)
         }
 
         val restored = ChatInputState().apply {

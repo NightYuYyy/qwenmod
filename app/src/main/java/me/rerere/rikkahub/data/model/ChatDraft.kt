@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.Serializable
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.MessageQuote
+import me.rerere.ai.ui.UIMessagePart
 import kotlin.uuid.Uuid
 
 /**

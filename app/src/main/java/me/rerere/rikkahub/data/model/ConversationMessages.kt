@@ -2,10 +2,10 @@ package me.rerere.rikkahub.data.model
 
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.MessageQuote
 import me.rerere.ai.ui.finishPendingTools
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
@@ -30,7 +30,11 @@ internal fun Conversation.deleteMessage(messageId: Uuid): Conversation? {
 /**
  * 用 [parts] 替换消息的内容，作为原节点的新分支；压缩检查点原地改写。消息不存在时原样返回。
  */
-internal fun Conversation.editMessage(messageId: Uuid, parts: List<UIMessagePart>, quote: MessageQuote? = null): Conversation {
+internal fun Conversation.editMessage(
+    messageId: Uuid,
+    parts: List<UIMessagePart>,
+    quote: MessageQuote? = null
+): Conversation {
     val node = getMessageNodeByMessageId(messageId) ?: return this
     val original = node.messages.first { it.id == messageId }
     val edited = if (original.isContextCheckpoint) {

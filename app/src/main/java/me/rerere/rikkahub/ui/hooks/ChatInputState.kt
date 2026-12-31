@@ -6,8 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.MessageQuote
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.ChatDraft
 import kotlin.uuid.Uuid
 
@@ -84,7 +84,7 @@ class ChatInputState {
         textContent.setTextAndPlaceCursorAtEnd(text)
     }
 
-    fun setQuote(value: MessageQuote?) {
+    fun updateQuote(value: MessageQuote?) {
         quote = value
     }
 

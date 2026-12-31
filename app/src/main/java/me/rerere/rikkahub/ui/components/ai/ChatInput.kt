@@ -285,7 +285,7 @@ fun ChatInput(
                     state.quote?.let { quote ->
                         ChatQuoteInputBar(
                             quote = quote,
-                            onDismiss = { state.setQuote(null) },
+                            onDismiss = { state.updateQuote(null) },
                         )
                     }
                     if (state.messageContent.isNotEmpty()) {
