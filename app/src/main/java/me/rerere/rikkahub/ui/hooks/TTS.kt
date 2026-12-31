@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import me.rerere.tts.model.PlaybackState
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
+import me.rerere.rikkahub.service.TtsPlaybackInterlock
 import me.rerere.rikkahub.utils.stripMarkdown
 import me.rerere.tts.model.TTSResponse
 import me.rerere.tts.provider.TTSManager
@@ -127,6 +128,7 @@ private class CustomTtsStateImpl(
 
     private val ttsManager by inject<TTSManager>()
     private val controller by lazy { me.rerere.tts.controller.TtsController(context, ttsManager) }
+    private val playbackInterlock = TtsPlaybackInterlock.register { controller.stop() }
 
     private val scope = CoroutineScope(Dispatchers.Main)
     private var currentJob: Job? = null
@@ -175,6 +177,7 @@ private class CustomTtsStateImpl(
 
     override fun cleanup() {
         controller.dispose()
+        playbackInterlock.close()
         currentJob = null
     }
 }

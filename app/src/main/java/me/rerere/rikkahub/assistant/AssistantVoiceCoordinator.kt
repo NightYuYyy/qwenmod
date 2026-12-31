@@ -30,6 +30,7 @@ import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.datastore.getSelectedTTSProvider
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.FloatingWakePrefs
+import me.rerere.rikkahub.service.TtsPlaybackInterlock
 import me.rerere.rikkahub.service.VoiceTurnHandle
 import me.rerere.rikkahub.ui.pages.chat.createVoiceAsr
 import me.rerere.rikkahub.utils.extractQuotedContentAsText
@@ -130,6 +131,7 @@ class AssistantVoiceCoordinator internal constructor(
             text = text.stripMarkdown()
             if (provider != null && text.isNotBlank()) {
                 val player = TtsController(context.applicationContext, ttsManager)
+                val playbackInterlock = TtsPlaybackInterlock.register(player::stop)
                 try {
                     player.setProvider(provider)
                     player.setSpeed(settings.defaultTTSPlaybackSpeed)
@@ -141,6 +143,7 @@ class AssistantVoiceCoordinator internal constructor(
                         !speaking
                     }.first { it }
                 } finally {
+                    playbackInterlock.close()
                     player.dispose()
                 }
             }

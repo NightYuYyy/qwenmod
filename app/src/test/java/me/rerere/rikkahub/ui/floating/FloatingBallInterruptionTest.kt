@@ -1,9 +1,14 @@
 ﻿package me.rerere.rikkahub.ui.floating
 
+import kotlinx.coroutines.runBlocking
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRVoiceTurn
 import me.rerere.rikkahub.service.AdmissionRejectReason
+import me.rerere.rikkahub.service.FloatingBallForegroundStartHandshake
+import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
 import me.rerere.rikkahub.service.InputAdmissionDecision
+import me.rerere.rikkahub.service.MediaCreationForegroundService
+import me.rerere.rikkahub.service.TtsPlaybackInterlock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -172,5 +177,39 @@ class FloatingBallInterruptionTest {
         assertEquals(FloatingBallPhase.CANCELLED, arbiter.phase())
         arbiter.confirmCancelled()
         assertEquals(FloatingBallPhase.IDLE, arbiter.phase())
+    }
+
+    @Test
+    fun recordingForegroundHandshakeReportsOnlyTheServiceResult() = runBlocking {
+        val handshake = FloatingBallForegroundStartHandshake()
+        val entered = handshake.register("entered")
+        handshake.complete("entered", true)
+        assertTrue(entered.await())
+
+        val rejected = handshake.register("rejected")
+        handshake.complete("rejected", false)
+        assertFalse(rejected.await())
+    }
+
+    @Test
+    fun foregroundServicesUseDistinctStableNotificationIds() {
+        assertTrue(
+            FloatingBallRecordingForegroundService.NOTIFICATION_ID !=
+                MediaCreationForegroundService.NOTIFICATION_ID,
+        )
+        assertEquals(2004, FloatingBallRecordingForegroundService.NOTIFICATION_ID)
+        assertEquals(2003, MediaCreationForegroundService.NOTIFICATION_ID)
+    }
+
+    @Test
+    fun startingFloatingAsrStopsRegisteredTtsWithoutAudioFocusTakeover() {
+        var stopCount = 0
+        val registration = TtsPlaybackInterlock.register { stopCount++ }
+        try {
+            TtsPlaybackInterlock.stopPlayback()
+            assertEquals(1, stopCount)
+        } finally {
+            registration.close()
+        }
     }
 }

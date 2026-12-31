@@ -27,6 +27,7 @@ import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
 import me.rerere.rikkahub.service.InputAdmissionDecision
+import me.rerere.rikkahub.service.TtsPlaybackInterlock
 import me.rerere.rikkahub.ui.pages.chat.createVoiceAsr
 import okhttp3.OkHttpClient
 import kotlin.math.hypot
@@ -91,12 +92,12 @@ internal fun floatingBallClearIsCurrent(
 ): Boolean = capturedGeneration == currentGeneration && capturedPhase == currentPhase
 
 internal interface FloatingBallRecordingLease {
-    fun acquire(): Boolean
+    suspend fun acquire(): Boolean
     fun release()
 }
 
 internal class DefaultFloatingBallRecordingLease(private val context: Context) : FloatingBallRecordingLease {
-    override fun acquire(): Boolean = FloatingBallRecordingForegroundService.acquire(context)
+    override suspend fun acquire(): Boolean = FloatingBallRecordingForegroundService.acquire(context)
     override fun release() = FloatingBallRecordingForegroundService.release(context)
 }
 
@@ -465,54 +466,75 @@ internal class FloatingBallInterruptionController(
     private fun startRecording(target: FloatingBallTarget) {
         clearJob?.cancel()
         if (recorder != null || transcribeJob?.isActive == true) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED) {
-            failRecording(R.string.floating_ball_mic_permission)
-            return
-        }
-        if (!recordingLease.acquire()) {
-            failRecording(R.string.floating_ball_recording_service_failed)
-            return
-        }
-        val provider = settingsStore.settingsFlow.value.getSelectedASRProvider()
-        if (provider == null) {
-            recordingLease.release()
-            failRecording(R.string.floating_ball_asr_setup)
-            return
-        }
-        val asr = runCatching {
-            createVoiceAsr(
-                context,
-                httpClient,
-                provider,
-                assistantSession = true,
-                requestAudioFocus = false,
-                audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        val capturedGeneration = generation
+        scope.launch {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED) {
+                if (capturedGeneration == generation && arbiter.phase() == FloatingBallPhase.RECORDING) {
+                    failRecording(R.string.floating_ball_mic_permission)
+                }
+                return@launch
+            }
+
+            // The service acknowledgement is the admission gate. Never construct AudioRecord
+            // before Android confirms the microphone foreground type was accepted.
+            if (!recordingLease.acquire()) {
+                if (capturedGeneration == generation && arbiter.phase() == FloatingBallPhase.RECORDING) {
+                    failRecording(R.string.floating_ball_recording_service_failed)
+                }
+                return@launch
+            }
+            if (capturedGeneration != generation || arbiter.phase() != FloatingBallPhase.RECORDING) {
+                recordingLease.release()
+                return@launch
+            }
+
+            val provider = settingsStore.settingsFlow.value.getSelectedASRProvider()
+            if (provider == null) {
+                recordingLease.release()
+                failRecording(R.string.floating_ball_asr_setup)
+                return@launch
+            }
+            val asr = runCatching {
+                createVoiceAsr(
+                    context,
+                    httpClient,
+                    provider,
+                    assistantSession = true,
+                    requestAudioFocus = false,
+                    audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                )
+            }.getOrElse {
+                recordingLease.release()
+                failRecording(R.string.floating_ball_asr_failed)
+                return@launch
+            }
+            recorder = asr
+            mutableState.value = mutableState.value.copy(
+                phase = FloatingBallPhase.RECORDING,
+                mode = target.mode,
+                conversationId = target.conversationId,
+                transcript = "",
+                message = context.getString(R.string.floating_ball_recording),
+                cancelPending = false,
             )
-        }.getOrElse {
-            recordingLease.release()
-            failRecording(R.string.floating_ball_asr_failed)
-            return
-        }
-        recorder = asr
-        mutableState.value = mutableState.value.copy(
-            phase = FloatingBallPhase.RECORDING,
-            mode = target.mode,
-            conversationId = target.conversationId,
-            transcript = "",
-            message = context.getString(R.string.floating_ball_recording),
-            cancelPending = false,
-        )
-        try {
-            asr.start { text ->
-                if (arbiter.phase() == FloatingBallPhase.RECORDING ||
-                    arbiter.phase() == FloatingBallPhase.CANCEL_PENDING) {
-                    mutableState.value = mutableState.value.copy(transcript = text)
+            try {
+                // Floating-ball ASR deliberately does not request audio focus, so it does not
+                // pause the foreground app or change Bluetooth routing. Stop this app's active
+                // TTS playback first to prevent its own speech from entering the microphone.
+                TtsPlaybackInterlock.stopPlayback()
+                asr.start { text ->
+                    if (arbiter.phase() == FloatingBallPhase.RECORDING ||
+                        arbiter.phase() == FloatingBallPhase.CANCEL_PENDING) {
+                        mutableState.value = mutableState.value.copy(transcript = text)
+                    }
+                }
+            } catch (error: Throwable) {
+                cancelRecorder()
+                if (capturedGeneration == generation && arbiter.phase() == FloatingBallPhase.RECORDING) {
+                    failRecording(R.string.floating_ball_asr_failed)
                 }
             }
-        } catch (error: Throwable) {
-            cancelRecorder()
-            failRecording(R.string.floating_ball_asr_failed)
         }
     }
 
