@@ -534,7 +534,10 @@ virtualScreenActive = virtualScreenActive,
                         ContinuationDraftDecision.FILL ->
                             inputState.appendText(prompt)
                         ContinuationDraftDecision.ALREADY_PRESENT ->
-                            toaster.show("Continuation prompt is already in the draft", type = ToastType.Info)
+                            toaster.show(
+                                stringResource(R.string.chat_page_continue_already_in_draft),
+                                type = ToastType.Info,
+                            )
                         ContinuationDraftDecision.CONFIRM_APPEND -> pendingContinuation = prompt
                     }
                 },

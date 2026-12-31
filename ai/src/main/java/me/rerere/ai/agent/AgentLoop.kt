@@ -252,7 +252,8 @@ internal class AgentLoop(
                         // Keep the parent scope active so a partial stream can be emitted before propagating the failure.
                         workFailure = e
                     }
-                }`n                val redirect = launch {
+                }
+                val redirect = launch {
                     hooks.awaitRedirect()
                     interrupted = true
                     work.cancel()
