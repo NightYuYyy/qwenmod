@@ -151,6 +151,7 @@ private class CustomTtsStateImpl(
     private var currentJob: Job? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val _audioFocusGranted = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     /**
      * Assistant playback may duck other media while it is speaking. Generic TTS callers leave
      * this request disabled, so merely creating a CustomTtsState cannot change global audio.
