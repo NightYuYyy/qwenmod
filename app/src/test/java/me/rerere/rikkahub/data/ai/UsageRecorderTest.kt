@@ -29,8 +29,10 @@ import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.dao.UsageTotals
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import kotlin.uuid.Uuid
 
 class UsageRecorderTest {
@@ -91,6 +93,41 @@ class UsageRecorderTest {
         testScheduler.advanceUntilIdle()
 
         assertEquals(10, dao.records.single().promptTokens)
+    }
+
+    @Test
+    fun `failure after partial text records the original price and usage once`() = runTest {
+        val id = Uuid.random()
+        var pricing = TokenPricing(
+            providerId = setting.id.toString(),
+            modelId = model.id.toString(),
+            inputPriceMicrosPerMillion = 1_000_000,
+            outputPriceMicrosPerMillion = 2_000_000,
+            currency = "USD",
+        )
+        val recorder = UsageRecorder(dao, this, pricingProvider = { listOf(pricing) })
+        val failure = IOException("connection reset")
+        val usage = StreamChunk.Usage(TokenUsage(promptTokens = 10, completionTokens = 2))
+        val provider = FakeProvider(chunks = flow {
+            emit(StreamChunk.TextStart("answer"))
+            emit(StreamChunk.TextDelta("answer", "partial"))
+            pricing = pricing.copy(currency = "CNY", outputPriceMicrosPerMillion = 5_000_000)
+            emit(usage)
+            emit(usage)
+            throw failure
+        })
+
+        val stream = recorder.wrap(provider, tag.copy(messageId = id)).streamText(setting, emptyList(), params)
+        assertSame(failure, runCatching { stream.toList() }.exceptionOrNull())
+        testScheduler.advanceUntilIdle()
+
+        val record = dao.records.single()
+        assertEquals(id.toString(), record.messageId)
+        assertEquals(10, record.promptTokens)
+        assertEquals(2, record.completionTokens)
+        assertEquals("USD", record.costCurrency)
+        assertEquals(2_000_000L, record.outputPriceMicros)
+        assertEquals(14L, record.costMicros)
     }
 
     @Test

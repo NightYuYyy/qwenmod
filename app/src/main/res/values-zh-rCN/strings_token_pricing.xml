@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="stats_page_estimated_cost">估算费用</string>
+  <string name="stats_page_unpriced_requests">未定价请求</string>
+  <string name="stats_page_mixed_currency">混合币种</string>
+  <string name="stats_page_unpriced_count">未定价 %d</string>
+  <string name="chat_message_usage_cost">估算费用</string>
+  <string name="chat_message_usage_unpriced">未定价</string>
+  <string name="chat_message_usage_mixed_currency">混合币种</string>
+  <string name="chat_message_usage_normal_input">普通输入 token</string>
+  <string name="chat_message_usage_cached_input">缓存输入 token</string>
+  <string name="chat_message_usage_input_price">输入价格 / 百万 token</string>
+  <string name="chat_message_usage_cached_price">缓存价格 / 百万 token</string>
+  <string name="chat_message_usage_output_price">输出价格 / 百万 token</string>
+  <string name="chat_message_usage_multiplier">价格倍率</string>
+  <string name="setting_page_token_pricing">Token 价格</string>
+  <string name="setting_page_token_pricing_desc">按提供商和模型配置 token 价格</string>
+  <string name="setting_token_pricing_title">Token 价格</string>
+  <string name="setting_token_pricing_intro">价格按每百万 token 估算。未配置的模型会显示“未定价”。</string>
+  <string name="setting_token_pricing_value_hint">输入每百万 token 的货币金额，例如 2.00</string>
+  <string name="setting_token_pricing_input">输入价格 / 百万 token</string>
+  <string name="setting_token_pricing_cached">缓存价格 / 百万 token（留空使用输入价格）</string>
+  <string name="setting_token_pricing_output">输出价格 / 百万 token</string>
+  <string name="setting_token_pricing_currency">币种（CNY/USD）</string>
+  <string name="setting_token_pricing_multiplier">倍率（例如 1.5）</string>
+  <string name="setting_token_pricing_clear">清除价格</string>
+  <string name="setting_token_pricing_invalid_number">请输入非负数，最多保留 6 位小数。</string>
+  <string name="setting_token_pricing_invalid_currency">不支持币种“%1$s”，请选择 CNY 或 USD。</string>
+</resources>

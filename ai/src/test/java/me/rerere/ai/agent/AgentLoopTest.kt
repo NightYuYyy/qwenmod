@@ -32,7 +32,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
-import kotlin.uuid.Uuid
 
 class AgentLoopTest {
     private val model = Model(modelId = "test-model")
@@ -633,29 +632,6 @@ class AgentLoopTest {
     }
 
     @Test
-    fun `a notice before the first request and its retries use the assigned usage id`() = runTest {
-        val id = Uuid.random()
-        provider.stream {
-            text("partial")
-            throw IOException("connection reset")
-        }
-        provider.stream {
-            text("full")
-            finish()
-        }
-
-        val events = runToEnd(
-            request(retry = RetryPolicy.NETWORK).copy(messageId = id),
-            PendingHooks(hooks, listOf(notice("queued"))),
-        )
-
-        assertEquals(setOf(id), events.messageIds())
-        assertEquals(id, events.finished().message.id)
-        assertEquals(listOf("full"), events.finished().message.texts())
-        assertEquals(2, provider.requests.size)
-    }
-
-    @Test
     fun `stream retry starts the step over and keeps the message id`() = runTest {
         provider.stream {
             text("partial")
@@ -757,6 +733,37 @@ class AgentLoopTest {
         // 追加的 part 不算这一步生成的
         assertEquals(listOf(1), hooks.newPartsFrom)
         assertEquals(setOf(message.id), events.messageIds())
+    }
+
+    @Test
+    fun `a notice before the first request and its retries use the assigned usage id`() = runTest {
+        val id = kotlin.uuid.Uuid.random()
+        provider.stream {
+            emit(StreamChunk.TextStart("empty"))
+            emit(StreamChunk.TextDelta("empty", ""))
+            throw IOException("connection reset")
+        }
+        provider.stream {
+            text("full")
+            usage(10, 2)
+            usage(10, 2)
+            finish()
+        }
+
+        val events = runToEnd(
+            request(retry = RetryPolicy.NETWORK).copy(messageId = id),
+            PendingHooks(hooks, listOf(notice("queued"))),
+        )
+
+        val message = events.finished().message
+        assertEquals(2, provider.requests.size)
+        assertEquals(1, events.filterIsInstance<AgentEvent.Retrying>().size)
+        assertEquals(setOf(id), events.messageIds())
+        assertEquals(id, message.id)
+        assertEquals(notice("queued"), message.parts.first())
+        assertEquals(listOf("full"), message.texts())
+        assertEquals(10, message.usage?.promptTokens)
+        assertEquals(2, message.usage?.completionTokens)
     }
 
     @Test
