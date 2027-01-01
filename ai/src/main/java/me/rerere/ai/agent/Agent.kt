@@ -22,8 +22,6 @@ data class AgentRequest(
     val provider: Provider<ProviderSetting>,
     val providerSetting: ProviderSetting,
     val messages: List<UIMessage>,
-    /** Stable ID used to associate all requests in this run with one chat message. */
-    val messageId: Uuid? = null,
     /**
      * 当前能用的工具，声明给模型、审批判断和执行都只看它，运行中途可以增减
      *
@@ -37,6 +35,8 @@ data class AgentRequest(
     /** 最多请求模型的次数 */
     val maxSteps: Int = 256,
     val retry: RetryPolicy = RetryPolicy.NONE,
+    /** Stable ID used to associate all requests in this run with one chat message. */
+    val messageId: Uuid? = null,
 )
 
 /** 调用方在循环各个节点上的介入点 */

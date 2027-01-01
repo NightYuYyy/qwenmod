@@ -186,6 +186,9 @@ internal fun Conversation.canRegenerate(messageId: Uuid): Boolean {
 internal class ReplyTarget(val history: List<UIMessage>, val nodeId: Uuid) {
     /** 接着已有的助手消息写时是它的 id，新开回复时为空 */
     val continuedMessageId: Uuid? get() = history.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.id
+
+    // 重新生成的不同分支共用节点，但必须按消息分别计费。续写则沿用原消息。
+    val replyMessageId: Uuid = continuedMessageId ?: Uuid.random()
 }
 
 /**
@@ -1519,7 +1522,7 @@ class ChatService(
                     val (request, hooks) = requestFactory.createAgent(
                         turn = turn,
                         messages = target.history,
-                        messageId = target.continuedMessageId ?: target.nodeId,
+                        messageId = target.replyMessageId,
                         processingStatus = session.processingStatus,
                         takePendingParts = { session.inbox.takeSteers() + session.inbox.takeNotices() },
                         // MOD r18: StateFlow 状态等待，订阅前到达的插话也不会丢

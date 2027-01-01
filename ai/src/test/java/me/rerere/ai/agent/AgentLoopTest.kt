@@ -32,6 +32,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import kotlin.uuid.Uuid
 
 class AgentLoopTest {
     private val model = Model(modelId = "test-model")
@@ -629,6 +630,29 @@ class AgentLoopTest {
         assertEquals(TokenUsage(promptTokens = 150, completionTokens = 20, totalTokens = 170), message.lastUsage)
         assertEquals(2, message.stepCount)
         assertNotNull(message.generationTimeMs)
+    }
+
+    @Test
+    fun `a notice before the first request and its retries use the assigned usage id`() = runTest {
+        val id = Uuid.random()
+        provider.stream {
+            text("partial")
+            throw IOException("connection reset")
+        }
+        provider.stream {
+            text("full")
+            finish()
+        }
+
+        val events = runToEnd(
+            request(retry = RetryPolicy.NETWORK).copy(messageId = id),
+            PendingHooks(hooks, listOf(notice("queued"))),
+        )
+
+        assertEquals(setOf(id), events.messageIds())
+        assertEquals(id, events.finished().message.id)
+        assertEquals(listOf("full"), events.finished().message.texts())
+        assertEquals(2, provider.requests.size)
     }
 
     @Test

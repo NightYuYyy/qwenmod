@@ -116,7 +116,7 @@ fun SettingTokenPricingPage(vm: SettingVM = koinViewModel()) {
 }
 
 @Composable
-private fun PricingEditor(
+internal fun PricingEditor(
     title: String,
     providerId: String,
     modelId: String,

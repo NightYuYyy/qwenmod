@@ -331,7 +331,7 @@ class ChatRequestFactory(
     fun createAgent(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
-        messageId: Uuid?,
+        messageId: Uuid,
         processingStatus: MutableStateFlow<String?>,
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         pauseAfterTools: (UIMessage) -> Boolean = { false },

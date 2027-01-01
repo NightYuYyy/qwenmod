@@ -139,6 +139,32 @@ class UsageRecorderTest {
     }
 
     @Test
+    fun `chat and compression wrappers retain the same fixed turn snapshot across settings edits`() = runTest {
+        var pricing = TokenPricing(
+            providerId = setting.id.toString(),
+            modelId = model.id.toString(),
+            inputPriceMicrosPerMillion = 1_500_000,
+            currency = "USD",
+        )
+        val recorder = UsageRecorder(dao, this, pricingProvider = { listOf(pricing) })
+        val snapshot = recorder.snapshotFor(pricing.providerId, pricing.modelId)
+        val messageId = Uuid.random()
+        val chat = tag.copy(messageId = messageId)
+        val compression = tag.copy(source = UsageSource.COMPRESSION)
+        val provider = FakeProvider(result = TokenUsage(promptTokens = 1_000_000))
+        for (requestTag in listOf(chat, compression, chat)) {
+            recorder.wrap(provider, requestTag, pricingSnapshot = snapshot, snapshotIsFixed = true)
+                .generateText(setting, emptyList(), params)
+            pricing = pricing.copy(currency = "CNY", inputPriceMicrosPerMillion = 5_000_000)
+        }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf("CHAT", "COMPRESSION", "CHAT"), dao.records.map { it.source })
+        assertEquals(listOf(messageId.toString(), null, messageId.toString()), dao.records.map { it.messageId })
+        assertTrue(dao.records.all { it.costCurrency == "USD" && it.costMicros == 1_500_000L })
+    }
+
+    @Test
     fun `repeated terminal usage callbacks do not add tokens`() = runTest {
         val usage = TokenUsage(promptTokens = 10, completionTokens = 5, cachedTokens = 2)
         val provider = FakeProvider(chunks = flowOf(StreamChunk.Usage(usage), StreamChunk.Usage(usage)))

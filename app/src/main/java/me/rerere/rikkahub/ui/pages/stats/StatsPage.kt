@@ -470,7 +470,7 @@ private fun EmptyUsageCard(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun UsageTotalsGrid(usage: UsageStats, modifier: Modifier = Modifier) {
+internal fun UsageTotalsGrid(usage: UsageStats, modifier: Modifier = Modifier) {
     val totals = usage.totals
     Column(
         modifier = modifier,
