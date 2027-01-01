@@ -48,6 +48,7 @@ internal class AgentLoop(
     private val hooks: AgentHooks,
     private val events: FlowCollector<AgentEvent>,
     private val defaultToolTimeoutMillis: Long = DEFAULT_TOOL_TIMEOUT_MILLIS,
+    private val streamTimeSource: TimeSource = TimeSource.Monotonic,
 ) {
     private val history: List<UIMessage>
 
@@ -194,7 +195,6 @@ internal class AgentLoop(
         val stepStart = base.copy(usage = null, generationTimeMs = null, streamInterrupted = false)
         var latest = stepStart
         var lastPreview: UIMessage? = null
-        var firstChunk: TimeMark? = null
         var meaningfulContentObserved = false
         var recoverableTerminalObserved = false
         val retry = request.retry.copy(retryOn = {
@@ -224,9 +224,11 @@ internal class AgentLoop(
                         latest = withRetry(retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                             val handler = StreamChunkHandler(params.model)
                             var attempt = stepStart
+                            // 生成速度按本次尝试从首个 chunk 起的耗时计算，排除失败尝试、退避和首包等待。
+                            var firstChunk: TimeMark? = null
                             request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                                 try {
-                                    val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
+                                    val mark = firstChunk ?: streamTimeSource.markNow().also { firstChunk = it }
                                     attempt = handler.handle(listOf(attempt), chunk).single()
                                     if (chunk is StreamChunk.Finish) {
                                         attempt = attempt.guardOutputLimit(chunk.finishReason, base.parts.size)

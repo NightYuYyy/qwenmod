@@ -1,8 +1,10 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -677,6 +679,49 @@ class AgentLoopTest {
         assertEquals(3, retrying.attempt.maxRetries)
         assertEquals(listOf("full"), events.finished().message.texts())
         assertEquals(2, provider.requests.size)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `stream retry measures generation from the first chunk of the successful attempt`() = runTest {
+        val previous = assistant(UIMessagePart.Text("before")).copy(generationTimeMs = 50L, stepCount = 1)
+        provider.stream {
+            delay(100)
+            emit(StreamChunk.TextStart("empty"))
+            emit(StreamChunk.TextDelta("empty", ""))
+            delay(200)
+            throw IOException("connection reset")
+        }
+        provider.stream {
+            delay(300)
+            emit(StreamChunk.TextStart("answer"))
+            delay(40)
+            emit(StreamChunk.TextDelta("answer", "recovered"))
+            delay(60)
+            emit(StreamChunk.TextEnd("answer"))
+            usage(100, 10)
+            finish()
+        }
+
+        val events = mutableListOf<AgentEvent>()
+        AgentLoop(
+            request(messages = listOf(UIMessage.user("hi"), previous), retry = RetryPolicy.NETWORK),
+            hooks,
+            events = FlowCollector { events += it },
+            streamTimeSource = testScheduler.timeSource,
+        ).run()
+
+        // 总耗时含失败的 300ms、退避 1s、成功请求首包前的 300ms 和首包后的 100ms。
+        assertEquals(1_700L, testScheduler.currentTime)
+        assertEquals(1, events.filterIsInstance<AgentEvent.Retrying>().size)
+        assertEquals(setOf(previous.id), events.messageIds())
+        val result = events.finished().message
+        assertEquals(previous.createdAt, result.createdAt)
+        assertEquals(2, result.stepCount)
+        assertEquals(listOf("before", "recovered"), result.texts())
+        assertEquals(150L, result.generationTimeMs)
+        val preview = events.filterIsInstance<AgentEvent.MessageUpdated>().first { "recovered" in it.message.texts() }
+        assertEquals(90L, preview.message.generationTimeMs)
     }
 
     @Test
