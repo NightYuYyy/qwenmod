@@ -1,7 +1,7 @@
 package me.rerere.rikkahub.service
 
 import androidx.core.app.NotificationManagerCompat
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.agent.AgentFinishReason
@@ -23,6 +23,161 @@ import kotlin.uuid.Uuid
 class ChatNotificationManagerTest {
     private fun completion(id: Uuid) =
         AppEvent.ChatGenerationEnded(id, "assistant", "done", AgentFinishReason.Completed)
+
+    private class DeliveryFixture(scope: CoroutineScope) {
+        val coordinator = AssistantOverlayCoordinator()
+        val status = LiveUpdateStatus()
+        val cancelled = mutableListOf<Int>()
+        val posted = mutableListOf<Pair<Uuid, NotificationSilence>>()
+        val owners = ChatNotificationOwners { cancelled += it }
+        var foreground = false
+        var enabled = true
+        val delivery = ChatCompletionDelivery(
+            scope = scope,
+            isForeground = { foreground },
+            notificationsEnabled = { enabled },
+            forgetLiveUpdate = { id ->
+                owners.forgetLiveUpdate(id)
+                status.clear(id)
+            },
+        ) { event, revision ->
+            owners.postCompletedGuarded(event, coordinator, revision, screenVisible = true) {
+                posted += event.conversationId to it
+                true
+            }
+        }
+
+        fun start(id: Uuid) {
+            delivery.interrupt(id)
+            owners.postLiveUpdateFinal(id) { true }
+            status.markActive(id)
+        }
+
+        fun finish(event: AppEvent.ChatGenerationEnded) {
+            val id = event.conversationId
+            if (delivery.isHolding(id)) return
+            start(id)
+            delivery.hold(event, coordinator.notificationPresence.value.revision) {
+                owners.cancelLiveUpdateNotification(id)
+                status.clear(id)
+            }
+        }
+    }
+
+    private fun checkInterruptedAlert(reason: AgentFinishReason?) = runTest {
+        val first = Uuid.random()
+        val next = Uuid.random()
+        val fixture = DeliveryFixture(this)
+        fixture.coordinator.onVoiceSessionShown(Any(), first)
+        fixture.finish(completion(first).copy(finishReason = reason))
+        testScheduler.advanceTimeBy(LIVE_UPDATE_COMPLETED_HOLD_MS - 1)
+        assertTrue(fixture.posted.isEmpty())
+        fixture.start(next)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(first to NotificationSilence.LOUD), fixture.posted)
+        assertTrue(fixture.cancelled.isEmpty())
+        assertEquals(next, fixture.status.conversationId.value)
+        fixture.owners.cancelLiveUpdateNotification(next)
+        assertEquals(listOf(ChatGenerationForegroundService.NOTIFICATION_ID), fixture.cancelled)
+    }
+
+    @Test
+    fun anotherChatStartingDuringTheHoldDeliversApprovalOnceWithoutCancellingItsLiveUpdate() =
+        checkInterruptedAlert(AgentFinishReason.AwaitingApproval(setOf("tool")))
+
+    @Test
+    fun anotherChatStartingDuringTheHoldDeliversErrorOnceWithoutCancellingItsLiveUpdate() =
+        checkInterruptedAlert(null)
+
+    @Test
+    fun consecutiveHandoffsDoNotReplayAnOldTimerOrCancelTheNewestChat() = runTest {
+        val fixture = DeliveryFixture(this)
+        val approval = completion(Uuid.random()).copy(finishReason = AgentFinishReason.AwaitingApproval(setOf("tool")))
+        val error = completion(Uuid.random()).copy(finishReason = null)
+        val last = Uuid.random()
+        fixture.finish(approval)
+        testScheduler.advanceTimeBy(100)
+        fixture.start(error.conversationId)
+        fixture.finish(error)
+        // The first deadline has passed, the second is still 99 ms away.
+        testScheduler.advanceTimeBy(LIVE_UPDATE_COMPLETED_HOLD_MS - 100 + 1)
+        assertTrue(fixture.delivery.isHolding(error.conversationId))
+        assertEquals(listOf(approval.conversationId to NotificationSilence.LOUD), fixture.posted)
+        fixture.start(last)
+        fixture.start(last)
+        testScheduler.advanceUntilIdle()
+        assertEquals(
+            listOf(approval.conversationId to NotificationSilence.LOUD, error.conversationId to NotificationSilence.LOUD),
+            fixture.posted,
+        )
+        assertEquals(last, fixture.status.conversationId.value)
+        assertTrue(fixture.cancelled.isEmpty())
+    }
+
+    @Test
+    fun sameConversationRetrySupersedesOldAlertAndPreservesNewHold() = runTest {
+        val fixture = DeliveryFixture(this)
+        val id = Uuid.random()
+        fixture.coordinator.onVoiceSessionShown(Any(), id)
+        fixture.finish(completion(id).copy(finishReason = null))
+        testScheduler.advanceTimeBy(100)
+        fixture.start(id)
+        fixture.finish(completion(id))
+        testScheduler.advanceTimeBy(LIVE_UPDATE_COMPLETED_HOLD_MS - 1)
+        assertTrue(fixture.posted.isEmpty())
+        assertTrue(fixture.cancelled.isEmpty())
+        assertTrue(fixture.delivery.isHolding(id))
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(id to NotificationSilence.SILENT), fixture.posted)
+        assertEquals(listOf(ChatGenerationForegroundService.NOTIFICATION_ID), fixture.cancelled)
+    }
+
+    @Test
+    fun uninterruptedApprovalExpiresOnceEvenWithCancellationFallbackAndLateStart() = runTest {
+        val fixture = DeliveryFixture(this)
+        val id = Uuid.random()
+        fixture.finish(completion(id).copy(finishReason = AgentFinishReason.AwaitingApproval(setOf("tool"))))
+        fixture.finish(AppEvent.ChatGenerationEnded(id, "assistant", null))
+        testScheduler.advanceTimeBy(LIVE_UPDATE_COMPLETED_HOLD_MS)
+        assertTrue(fixture.posted.isEmpty())
+        testScheduler.runCurrent()
+        assertEquals(listOf(id to NotificationSilence.LOUD), fixture.posted)
+        fixture.start(Uuid.random())
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, fixture.posted.size)
+        assertEquals(listOf(ChatGenerationForegroundService.NOTIFICATION_ID), fixture.cancelled)
+    }
+
+    @Test
+    fun interruptedAlertRechecksForegroundAndSettingsWithoutReplayingOnReturn() = runTest {
+        val fixture = DeliveryFixture(this)
+        val first = completion(Uuid.random()).copy(finishReason = null)
+        val next = Uuid.random()
+        fixture.finish(first)
+        fixture.foreground = true
+        fixture.start(next)
+        fixture.foreground = false
+        fixture.finish(first)
+        fixture.enabled = false
+        fixture.start(next)
+        fixture.enabled = true
+        fixture.start(next)
+        testScheduler.advanceUntilIdle()
+        assertTrue(fixture.posted.isEmpty())
+        assertTrue(fixture.cancelled.isEmpty())
+    }
+
+    @Test
+    fun interruptedOrdinaryReplyAndPreviewlessFallbackDoNotGenerateExtraAlerts() = runTest {
+        val fixture = DeliveryFixture(this)
+        val reply = completion(Uuid.random())
+        fixture.finish(reply)
+        fixture.start(Uuid.random())
+        fixture.delivery.postIfAllowed(reply.copy(contentPreview = null, finishReason = null), 0L)
+        testScheduler.advanceUntilIdle()
+        assertTrue(fixture.posted.isEmpty())
+        assertTrue(fixture.cancelled.isEmpty())
+    }
 
     @Test
     fun previewAloneCannotSilenceApprovalFailedOrIncompleteTurns() {
@@ -192,25 +347,16 @@ class ChatNotificationManagerTest {
 
     @Test
     fun hideAndReopenDuringLiveUpdateHoldInvalidatesTheOriginalRevision() = runTest {
-        val coordinator = AssistantOverlayCoordinator()
+        val fixture = DeliveryFixture(this)
         val token = Any()
         val conversation = Uuid.random()
-        coordinator.onVoiceSessionShown(token, conversation)
-        val revision = coordinator.notificationPresence.value.revision
-        val posted = mutableListOf<NotificationSilence>()
-        val owners = ChatNotificationOwners { }
-        val delivery = launch {
-            delay(LIVE_UPDATE_COMPLETED_HOLD_MS)
-            owners.postCompletedGuarded(completion(conversation), coordinator, revision, screenVisible = true) {
-                posted += it
-                true
-            }
-        }
+        fixture.coordinator.onVoiceSessionShown(token, conversation)
+        fixture.finish(completion(conversation))
         testScheduler.runCurrent()
-        coordinator.onVoiceSessionVisualChanged(token, false)
-        coordinator.onVoiceSessionVisualChanged(token, true)
-        delivery.join()
-        assertEquals(listOf(NotificationSilence.NORMAL), posted)
+        fixture.coordinator.onVoiceSessionVisualChanged(token, false)
+        fixture.coordinator.onVoiceSessionVisualChanged(token, true)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(conversation to NotificationSilence.NORMAL), fixture.posted)
     }
 
     @Test
