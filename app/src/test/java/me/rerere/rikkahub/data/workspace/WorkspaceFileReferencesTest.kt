@@ -98,6 +98,60 @@ class WorkspaceFileReferencesTest {
     }
 
     @Test
+    fun longShellLogCannotDisplaceLaterLinksOrExecutedWrites() {
+        val root = "/home/test/project"
+        val log = (1..20_000).joinToString("\n") { "$root/noise-$it" }
+        val parts = listOf(
+            shell("$root/report.pdf $root/out.txt $log"),
+            UIMessagePart.Text("[report](sandbox:$root/report.pdf)"),
+            fileTool("""{"path":"$root/out.txt"}"""),
+            shell("$root/another", "workspace_shell_output"),
+        )
+        val found = WorkspaceFileReferences.collect(parts, ssh)
+        assertEquals(WorkspaceFileReference("$root/report.pdf", WorkspaceFileReference.Source.MARKDOWN), found[0])
+        assertEquals(WorkspaceFileReference("$root/out.txt", WorkspaceFileReference.Source.TOOL), found[1])
+        assertEquals((1..12).map { "$root/noise-$it" }, found.drop(2).map { it.path })
+    }
+
+    @Test
+    fun shellBudgetCountsOnlyDistinctNormalizedInBoundsPathsAcrossTools() {
+        val duplicate = "/workspace/a/../same.txt /workspace/same.txt /etc/passwd "
+        val paths = (1..30).joinToString(" ") { "/workspace/$it" }
+        val found = WorkspaceFileReferences.collect(
+            listOf(shell(duplicate.repeat(500)), shell(paths, "workspace_shell_output")),
+            local,
+        )
+        assertEquals(listOf("/workspace/same.txt") + (1..11).map { "/workspace/$it" }, found.map { it.path })
+        assertTrue(found.all { it.source == WorkspaceFileReference.Source.SHELL })
+    }
+
+    @Test
+    fun scanStopsAcrossOutputsWithoutInventingATruncatedFilename() {
+        val first = "/workspace/known "
+        val prefix = "/workspace/partial"
+        val padding = " ".repeat(WorkspaceFileReferences.MAX_SHELL_CHARS - first.length - prefix.length)
+        val parts = listOf(
+            shell(first),
+            shell("$padding$prefix.txt", "workspace_shell_output"),
+            shell("/workspace/further"),
+            UIMessagePart.Text("[final](/workspace/final)"),
+        )
+        val found = WorkspaceFileReferences.collect(parts, local)
+        assertEquals(listOf("/workspace/final", "/workspace/known"), found.map { it.path })
+    }
+
+    @Test
+    fun explicitCardsBeyondTheFirstPageStayInMessageOrder() {
+        val writes = (1..18).map { fileTool("""{"path":"/workspace/$it"}""") }
+        val parts = listOf(shell("/workspace/log")) + writes + UIMessagePart.Text("[last](/workspace/last)")
+        val found = WorkspaceFileReferences.collect(parts, local)
+        assertEquals(
+            (1..18).map { "/workspace/$it" } + listOf("/workspace/last", "/workspace/log"),
+            found.map { it.path }
+        )
+    }
+
+    @Test
     fun malformedAndPendingToolsDoNotHideValidOldMessages() {
         val path = "/workspace/100%+done.txt"
         val valid = fileTool(buildJsonObject { put("path", path) }.toString())
@@ -117,6 +171,9 @@ class WorkspaceFileReferencesTest {
             WorkspaceFileReferences.collect(parts, local),
         )
     }
+
+    private fun shell(log: String, name: String = "workspace_shell") =
+        fileTool("{}").copy(toolName = name, output = listOf(UIMessagePart.Text(log)))
 
     private fun fileTool(input: String) = UIMessagePart.Tool(
         toolCallId = "1",

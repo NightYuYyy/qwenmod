@@ -20,6 +20,8 @@ data class WorkspaceFileReference(
 
 /** Pure path and message extraction helpers shared by rendering and file cards. */
 object WorkspaceFileReferences {
+    internal const val MAX_SHELL_FILES = 12
+    internal const val MAX_SHELL_CHARS = 64 * 1024
     private val pathToken = Regex("""(?<![\p{L}\p{N}_./])/(?!/)[^\s"'<>\x60\\]+""")
 
     /**
@@ -104,6 +106,7 @@ object WorkspaceFileReferences {
                 result.putIfAbsent(normalized, WorkspaceFileReference(normalized, source))
             }
         }
+        // Explicit references share the original message order and never spend the shell budget.
         parts.forEach { part ->
             when (part) {
                 is UIMessagePart.Text -> extractMarkdownLinks(part.text, layout).forEach {
@@ -122,16 +125,27 @@ object WorkspaceFileReferences {
                         }
                         file?.let { add(it, WorkspaceFileReference.Source.TOOL) }
                     }
-                    if (part.toolName == "workspace_shell" || part.toolName == "workspace_shell_output") {
-                        part.output.filterIsInstance<UIMessagePart.Text>().forEach { output ->
-                            pathToken.findAll(output.text).forEach { token ->
-                                val path = token.value.trimEnd('.', ',', ';', ':', ')', ']', '}')
-                                add(path, WorkspaceFileReference.Source.SHELL)
-                            }
-                        }
-                    }
                 }
                 else -> Unit
+            }
+        }
+        // Bound both the work on duplicate-heavy logs and the number of speculative SFTP reads.
+        val limit = result.size + MAX_SHELL_FILES
+        var remaining = MAX_SHELL_CHARS
+        shell@ for (part in parts) {
+            if (part !is UIMessagePart.Tool || !part.isExecuted) continue
+            if (part.toolName != "workspace_shell" && part.toolName != "workspace_shell_output") continue
+            for (output in part.output) {
+                if (output !is UIMessagePart.Text) continue
+                val text = output.text.take(remaining)
+                remaining -= text.length
+                for (token in pathToken.findAll(text)) {
+                    // Never turn a filename cut at the scan boundary into a different path.
+                    if (text.length < output.text.length && token.range.last == text.lastIndex) break@shell
+                    add(token.value.trimEnd('.', ',', ';', ':', ')', ']', '}'), WorkspaceFileReference.Source.SHELL)
+                    if (result.size == limit) break@shell
+                }
+                if (remaining == 0) break@shell
             }
         }
         return result.values.toList()

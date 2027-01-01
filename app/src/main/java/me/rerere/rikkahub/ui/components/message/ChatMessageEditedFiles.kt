@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.message
 
+import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -18,9 +19,12 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -34,9 +38,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
@@ -52,13 +53,14 @@ import me.rerere.rikkahub.data.workspace.WorkspaceFileInfo
 import me.rerere.rikkahub.data.workspace.WorkspaceFileReference
 import me.rerere.rikkahub.data.workspace.WorkspaceFileReferences
 import me.rerere.rikkahub.data.workspace.launchWorkspaceDelivery
+import me.rerere.rikkahub.data.workspace.workspaceFileError
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.utils.fileSizeToString
 import me.rerere.ui.toast.ToastType
 import me.rerere.workspace.WorkspaceLayout
 import org.koin.compose.koinInject
 
-private const val DEFAULT_VISIBLE_COUNT = 3
+private const val FILES_PER_PAGE = 3
 
 @Composable
 internal fun EditedFilesList(
@@ -74,7 +76,7 @@ internal fun EditedFilesList(
 private fun WorkspaceFileChips(parts: List<UIMessagePart>, workspaceId: String) {
     val repository: WorkspaceRepository = koinInject()
     val delivery = remember(repository) { WorkspaceFileDelivery(repository) }
-    val layout by produceState<WorkspaceLayout?>(null, workspaceId) {
+    val layout by produceState<WorkspaceLayout?>(null, repository, workspaceId) {
         value = try {
             repository.layout(workspaceId)
         } catch (cancelled: CancellationException) {
@@ -91,29 +93,36 @@ private fun WorkspaceFileChips(parts: List<UIMessagePart>, workspaceId: String) 
     val context = LocalContext.current.applicationContext
     val toaster = LocalToaster.current
     val onFailure: (Exception) -> Unit = {
-        toaster.show(it.message ?: "Workspace file delivery failed", type = ToastType.Error)
+        toaster.show(context.getString(it.workspaceFileError()), type = ToastType.Error)
     }
     val appScope: AppScope = koinInject()
-    var inspected by remember(references) { mutableStateOf<List<WorkspaceFileInfo>?>(null) }
-    LaunchedEffect(references) {
-        inspected = coroutineScope {
-            references.map { reference ->
-                async { delivery.inspect(workspaceId, reference) }
-            }.awaitAll().filterNotNull()
+    var visibleCount by remember { mutableIntStateOf(FILES_PER_PAGE) }
+    val visible = remember(references, visibleCount) { references.take(visibleCount) }
+    val inspected = remember(delivery) { mutableStateMapOf<String, WorkspaceFileInfo?>() }
+    // Streaming text can add or reorder paths. Keep existing checks alive and inspect only visible paths.
+    visible.forEach { reference ->
+        key(reference.path) {
+            DisposableEffect(inspected) {
+                onDispose { inspected.remove(reference.path) }
+            }
+            LaunchedEffect(delivery) {
+                inspected[reference.path] = delivery.inspect(workspaceId, reference)
+            }
         }
     }
 
-    var checking by remember(references) { mutableStateOf<WorkspaceFileReference?>(null) }
-    var selected by remember(references) { mutableStateOf<WorkspaceFileInfo?>(null) }
-    LaunchedEffect(checking) {
-        val reference = checking ?: return@LaunchedEffect
-        // An old message can stay visible long after its file has been deleted.
-        selected = delivery.inspect(workspaceId, reference)
-        if (selected == null) {
-            inspected = inspected?.filterNot { it.reference == reference }
-            toaster.show(WorkspaceFileDelivery.UNAVAILABLE, type = ToastType.Error)
+    var checking by remember { mutableStateOf<WorkspaceFileReference?>(null) }
+    var selected by remember { mutableStateOf<WorkspaceFileInfo?>(null) }
+    checking?.let { reference ->
+        LaunchedEffect(delivery, reference) {
+            // An old message can stay visible long after its file has been deleted.
+            selected = delivery.inspect(workspaceId, reference)
+            inspected[reference.path] = selected
+            if (selected == null) {
+                toaster.show(context.getString(R.string.chat_workspace_file_unavailable), type = ToastType.Error)
+            }
+            checking = null
         }
-        checking = null
     }
 
     var exportPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -124,52 +133,54 @@ private fun WorkspaceFileChips(parts: List<UIMessagePart>, workspaceId: String) 
         if (uri == null) return@rememberLauncherForActivityResult
         val reference = references.firstOrNull { it.path == path }
         if (reference == null) {
-            toaster.show(WorkspaceFileDelivery.UNAVAILABLE, type = ToastType.Error)
+            toaster.show(context.getString(R.string.chat_workspace_file_unavailable), type = ToastType.Error)
             return@rememberLauncherForActivityResult
         }
         appScope.launchWorkspaceDelivery(onFailure) {
-            delivery.saveToUri(context, workspaceId, reference, uri, toaster)
+            delivery.saveToUri(context, workspaceId, reference, uri)
         }
     }
 
-    val files = inspected ?: return
-    val unavailable = remember(files, references) {
-        val available = files.mapTo(mutableSetOf()) { it.reference }
-        references.filter { it.source != WorkspaceFileReference.Source.SHELL && it !in available }
+    val results = inspected.toMap()
+    val unavailable = remember(visible, results) {
+        visible.filter {
+            it.source != WorkspaceFileReference.Source.SHELL && it.path in results && results[it.path] == null
+        }
     }
     if (unavailable.isNotEmpty()) {
         Text(
-            text = "Unavailable or deleted · " + unavailable.joinToString { it.path.substringAfterLast('/') },
+            text = stringResource(
+                R.string.chat_workspace_file_missing_names,
+                unavailable.joinToString { it.path.substringAfterLast('/') },
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
-    if (files.isEmpty()) return
-    var expanded by remember { mutableStateOf(false) }
-    val visibleFiles = if (expanded) files else files.take(DEFAULT_VISIBLE_COUNT)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        visibleFiles.forEach { info ->
+        visible.forEach { reference ->
+            val info = results[reference.path] ?: return@forEach
             ChatMessageFileChip(
                 text = info.name,
-                onClick = { checking = info.reference },
+                onClick = { checking = reference },
                 icon = {
                     Icon(
                         imageVector = HugeIcons.File02,
-                        contentDescription = info.mimeType,
+                        contentDescription = stringResource(R.string.chat_workspace_file_actions),
                         modifier = Modifier.size(16.dp),
                     )
                 },
             )
         }
-        if (files.size > DEFAULT_VISIBLE_COUNT && !expanded) {
+        if (references.size > visibleCount && visible.all { it.path in results }) {
             ChatMessageFileChip(
-                text = "+${files.size - DEFAULT_VISIBLE_COUNT}",
-                onClick = { expanded = true },
+                text = stringResource(R.string.chat_workspace_file_more),
+                onClick = { visibleCount += FILES_PER_PAGE },
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
             )
         }
@@ -200,7 +211,7 @@ private fun WorkspaceFileChips(parts: List<UIMessagePart>, workspaceId: String) 
             )
             DeliveryAction(
                 icon = HugeIcons.File02,
-                label = "Open",
+                label = stringResource(R.string.chat_workspace_file_open),
                 onClick = {
                     selected = null
                     appScope.launchWorkspaceDelivery(onFailure) {
@@ -210,11 +221,16 @@ private fun WorkspaceFileChips(parts: List<UIMessagePart>, workspaceId: String) 
             )
             DeliveryAction(
                 icon = HugeIcons.FileImport,
-                label = stringResource(R.string.common_export),
+                label = stringResource(R.string.common_save),
                 onClick = {
                     selected = null
                     exportPath = info.reference.path
-                    exportLauncher.launch(info.name)
+                    try {
+                        exportLauncher.launch(info.name)
+                    } catch (error: ActivityNotFoundException) {
+                        exportPath = null
+                        onFailure(error)
+                    }
                 },
             )
             DeliveryAction(

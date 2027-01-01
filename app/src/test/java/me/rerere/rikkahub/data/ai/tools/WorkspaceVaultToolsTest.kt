@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.TestPlatformSupport
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
@@ -28,6 +29,7 @@ import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.workspace.WorkspaceFileDelivery
 import me.rerere.rikkahub.data.workspace.WorkspaceFileReference
+import me.rerere.rikkahub.data.workspace.workspaceFileError
 import me.rerere.rikkahub.ui.pages.extensions.workspace.saveWorkspaceEditorText
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.workspace.RootfsInstaller
@@ -180,7 +182,7 @@ class WorkspaceVaultToolsTest {
         assertNull(delivery.inspect(id, reference))
         val failure = runCatching { delivery.writeTo(id, reference, output) }.exceptionOrNull()
         assertTrue(failure is FileNotFoundException)
-        assertEquals(WorkspaceFileDelivery.UNAVAILABLE, failure?.message)
+        assertEquals(R.string.chat_workspace_file_unavailable, (failure as Exception).workspaceFileError())
         assertEquals("ready", output.toString(Charsets.UTF_8.name()))
     }
 

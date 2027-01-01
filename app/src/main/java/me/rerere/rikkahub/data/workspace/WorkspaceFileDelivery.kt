@@ -4,18 +4,22 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
-import me.rerere.rikkahub.utils.exportToUriViaTempFile
 import me.rerere.rikkahub.utils.reportExportFailure
-import me.rerere.ui.toast.ToasterState
+import me.rerere.rikkahub.utils.writeUriViaTempFile
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
 
@@ -27,6 +31,38 @@ data class WorkspaceFileInfo(
     val mimeType: String,
 )
 
+private class UnavailableWorkspaceFile : FileNotFoundException()
+private class WorkspaceFileTooLarge : IOException()
+
+@StringRes
+internal fun Exception.workspaceFileError(): Int = when (this) {
+    is UnavailableWorkspaceFile -> R.string.chat_workspace_file_unavailable
+    is WorkspaceFileTooLarge -> R.string.chat_workspace_file_too_large
+    else -> R.string.chat_workspace_file_delivery_failed
+}
+
+// Multiple messages and Markdown links may be visible at once. Share the budget across them.
+private val inspectionPermits = Semaphore(3)
+
+internal suspend fun inspectWorkspaceFile(
+    reference: WorkspaceFileReference,
+    readSize: suspend () -> Long?,
+): WorkspaceFileInfo? = inspectionPermits.withPermit {
+    val size = try {
+        readSize() ?: return@withPermit null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return@withPermit null
+    }
+    WorkspaceFileInfo(
+        reference = reference,
+        name = reference.path.substringAfterLast('/'),
+        sizeBytes = size,
+        mimeType = WorkspaceFileDelivery.mimeTypeFor(reference.path),
+    )
+}
+
 /**
  * The single file-delivery boundary used by Markdown links and assistant file cards.
  * Every operation resolves through WorkspaceRepository, so local and SSH workspaces
@@ -35,27 +71,16 @@ data class WorkspaceFileInfo(
 class WorkspaceFileDelivery(
     private val repository: WorkspaceRepository,
 ) {
-    suspend fun inspect(workspaceId: String, reference: WorkspaceFileReference): WorkspaceFileInfo? {
-        val path = reference.path
-        val size = try {
-            val layout = repository.layout(workspaceId) ?: return null
-            if (layout.resolveDeliveryPath(path) != path) return null
+    suspend fun inspect(workspaceId: String, reference: WorkspaceFileReference): WorkspaceFileInfo? =
+        inspectWorkspaceFile(reference) {
+            val path = reference.path
+            val layout = repository.layout(workspaceId) ?: return@inspectWorkspaceFile null
+            if (layout.resolveDeliveryPath(path) != path) return@inspectWorkspaceFile null
             repository.absoluteFileSize(workspaceId, path)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return null
         }
-        return WorkspaceFileInfo(
-            reference = reference,
-            name = path.substringAfterLast('/'),
-            sizeBytes = size,
-            mimeType = mimeTypeFor(path),
-        )
-    }
 
     private suspend fun requireAvailable(workspaceId: String, reference: WorkspaceFileReference): WorkspaceFileInfo =
-        inspect(workspaceId, reference) ?: throw FileNotFoundException(UNAVAILABLE)
+        inspect(workspaceId, reference) ?: throw UnavailableWorkspaceFile()
 
     suspend fun writeTo(workspaceId: String, reference: WorkspaceFileReference, output: OutputStream) {
         requireAvailable(workspaceId, reference)
@@ -67,9 +92,8 @@ class WorkspaceFileDelivery(
         workspaceId: String,
         reference: WorkspaceFileReference,
         uri: Uri,
-        toaster: ToasterState,
     ) {
-        context.exportToUriViaTempFile(uri, toaster) { output ->
+        context.contentResolver.writeUriViaTempFile(uri, context.cacheDir) { output ->
             writeTo(workspaceId, reference, output)
         }
     }
@@ -110,7 +134,6 @@ class WorkspaceFileDelivery(
         }
 
     companion object {
-        const val UNAVAILABLE = "This workspace file is unavailable or has been deleted."
         const val CACHE_DIR = "workspace_delivery"
         const val MAX_CACHE_BYTES = 256L * 1024 * 1024
         const val CACHE_MAX_AGE_MILLIS = 24L * 60 * 60 * 1000
@@ -124,16 +147,14 @@ class WorkspaceFileDelivery(
             export: suspend (OutputStream) -> Unit,
         ): T {
             if (local != null) {
-                if (!local.isFile) throw FileNotFoundException(UNAVAILABLE)
+                if (!local.isFile) throw UnavailableWorkspaceFile()
                 try {
                     return uriForFile(local)
                 } catch (_: IllegalArgumentException) {
                     // Keep the provider roots narrow and use the same cache path as SSH.
                 }
             }
-            require(info.sizeBytes <= MAX_CACHE_BYTES) {
-                "File is too large to open or share (${info.sizeBytes / (1024 * 1024)} MB)"
-            }
+            if (info.sizeBytes > MAX_CACHE_BYTES) throw WorkspaceFileTooLarge()
             cacheDir.mkdirs()
             cleanupCache(cacheDir)
             val ext = info.name.substringAfterLast('.', "").takeIf { it.matches(Regex("[A-Za-z0-9]{1,12}")) }

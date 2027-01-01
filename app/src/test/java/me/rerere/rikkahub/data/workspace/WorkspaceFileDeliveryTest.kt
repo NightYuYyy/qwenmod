@@ -5,15 +5,21 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import me.rerere.rikkahub.AppScope
+import me.rerere.rikkahub.R
+import me.rerere.rikkahub.utils.exportViaTempFile
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,6 +38,65 @@ class WorkspaceFileDeliveryTest {
         sizeBytes = 4L,
         mimeType = "text/csv",
     )
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun inspectionsShareThreePermitsAndReleaseThemOnCancellation() = runTest {
+        val resume = CompletableDeferred<Unit>()
+        val started = mutableListOf<Int>()
+        var active = 0
+        var peak = 0
+        val checks = List(20) { index ->
+            async {
+                inspectWorkspaceFile(info.reference.copy(path = "/workspace/$index.csv")) {
+                    started += index
+                    active++
+                    peak = maxOf(peak, active)
+                    try {
+                        resume.await()
+                        index.toLong()
+                    } finally {
+                        active--
+                    }
+                }
+            }
+        }
+        runCurrent()
+        assertEquals(listOf(0, 1, 2), started)
+        checks[3].cancelAndJoin() // queued
+        checks[0].cancelAndJoin() // running
+        runCurrent()
+        assertEquals(listOf(0, 1, 2, 4), started)
+        resume.complete(Unit)
+        val finished = checks.filterNot { it.isCancelled }.awaitAll()
+        assertEquals((1..19).filterNot { it == 3 }.map { it.toLong() }, finished.map { it?.sizeBytes })
+        assertEquals(3, peak)
+        assertEquals(0, active)
+    }
+
+    @Test
+    fun inspectionPropagatesCancellationAndDistinguishesMissingFromEmpty() = runTest {
+        val cancelled = CancellationException("leave chat")
+        val failure = runCatching { inspectWorkspaceFile(info.reference) { throw cancelled } }.exceptionOrNull()
+        assertEquals(cancelled, failure)
+        assertEquals(null, inspectWorkspaceFile(info.reference) { error("offline") })
+        assertEquals(0L, inspectWorkspaceFile(info.reference) { 0L }?.sizeBytes)
+    }
+
+    @Test
+    fun largeCacheCopiesReportLocalizedErrorBeforeExport() = runTest {
+        val cache = temp.newFolder("cache")
+        val large = info.copy(sizeBytes = WorkspaceFileDelivery.MAX_CACHE_BYTES + 1)
+        val failure = runCatching {
+            WorkspaceFileDelivery.provideFile(large, null, cache, { it }) { error("unexpected export") }
+        }.exceptionOrNull()
+        assertEquals(R.string.chat_workspace_file_too_large, (failure as Exception).workspaceFileError())
+        assertTrue(cache.listFiles().orEmpty().isEmpty())
+        assertEquals(
+            R.string.chat_workspace_file_delivery_failed,
+            IllegalStateException("internal").workspaceFileError()
+        )
+    }
 
     @Test
     fun fileProviderUsesCoveredFilesDirectlyAndCachesUncoveredMounts() = runTest {
@@ -97,6 +162,52 @@ class WorkspaceFileDeliveryTest {
             delivery.join()
             assertFalse(delivery.isCancelled)
             assertEquals(listOf<Byte>(1, 2), cache.listFiles().orEmpty().single().readBytes().toList())
+        } finally {
+            appScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun stagedSaveCompletesAfterLeavingChatWithoutTouchingTheTargetEarly() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val appScope = AppScope()
+        try {
+            val target = temp.newFile("target.bin").apply { writeText("original") }
+            val staging = temp.newFile("staging")
+            val bytes = ByteArray(8 * 1024 * 1024) { it.toByte() }
+            val resume = CompletableDeferred<Unit>()
+            lateinit var save: Job
+            val page = launch {
+                save = appScope.launchWorkspaceDelivery(onFailure = { throw it }) {
+                    exportViaTempFile(
+                        newTempFile = { staging },
+                        fillTempFile = { file ->
+                            file.outputStream().use {
+                                it.write(bytes, 0, bytes.size / 2)
+                                resume.await()
+                                it.write(bytes, bytes.size / 2, bytes.size / 2)
+                            }
+                        },
+                        openTarget = { target.outputStream() },
+                        deleteTarget = { target.delete() },
+                        ioDispatcher = dispatcher,
+                    )
+                }
+                awaitCancellation()
+            }
+            runCurrent()
+            page.cancelAndJoin()
+            assertTrue(save.isActive)
+            assertEquals(bytes.size / 2L, staging.length())
+            assertEquals("original", target.readText())
+            resume.complete(Unit)
+            save.join()
+            assertFalse(save.isCancelled)
+            assertArrayEquals(bytes, target.readBytes())
+            assertFalse(staging.exists())
         } finally {
             appScope.cancel()
             Dispatchers.resetMain()

@@ -89,6 +89,7 @@ import me.rerere.rikkahub.data.workspace.WorkspaceFileDelivery
 import me.rerere.rikkahub.data.workspace.WorkspaceFileReference
 import me.rerere.rikkahub.data.workspace.WorkspaceFileReferences
 import me.rerere.rikkahub.data.workspace.launchWorkspaceDelivery
+import me.rerere.rikkahub.data.workspace.workspaceFileError
 import me.rerere.rikkahub.ui.components.cards.HtmlCardBlock
 import me.rerere.rikkahub.ui.components.cards.HtmlCardSplitter
 import me.rerere.rikkahub.ui.components.cards.MessagePiece
@@ -118,6 +119,7 @@ import me.rerere.ui.charts.ChartSpec
 import me.rerere.ui.webview.WebViewContentCache
 import me.rerere.ui.toast.ToastType
 import org.koin.compose.koinInject
+import java.lang.ref.WeakReference
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -365,26 +367,29 @@ private fun MessagePartsBlock(
             }
         }
     }
-    val handleLinkClick: (String) -> Unit = remember(workspaceId, workspaceDelivery, context, toaster, appScope) {
-        { url ->
+    val handleLinkClick: (String) -> Unit = remember(workspaceId, workspaceRepository, workspaceDelivery, context, toaster, appScope) {
+        val appContext = context.applicationContext
+        // Only the browser fallback needs the Activity. Don't retain it during a slow SSH read.
+        val browserContext = WeakReference(context)
+        return@remember { url ->
             if (!url.startsWith('/') && !WorkspaceFileReferences.isWorkspaceLike(url)) {
                 context.openUrl(url)
             } else {
                 appScope.launchWorkspaceDelivery(
-                    onFailure = { toaster.show(it.message ?: "Unable to open workspace file", type = ToastType.Error) },
+                    onFailure = { toaster.show(appContext.getString(it.workspaceFileError()), type = ToastType.Error) },
                 ) {
                     val layout = workspaceId?.let { workspaceRepository.layout(it) }
                     val path = WorkspaceFileReferences.resolve(url, layout)
                     if (workspaceId != null && path != null) {
                         workspaceDelivery.open(
-                            context.applicationContext,
+                            appContext,
                             workspaceId,
                             WorkspaceFileReference(path, WorkspaceFileReference.Source.MARKDOWN),
                         )
                     } else if (WorkspaceFileReferences.isWorkspaceLike(url, layout)) {
-                        toaster.show("Workspace is not bound or the path is unavailable", type = ToastType.Error)
+                        toaster.show(appContext.getString(R.string.chat_workspace_file_unbound), type = ToastType.Error)
                     } else {
-                        context.openUrl(url)
+                        browserContext.get()?.openUrl(url)
                     }
                 }
             }

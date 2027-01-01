@@ -1968,4 +1968,12 @@ mDNSアドレス: .localホスト名を使用し、IPを知らなくても同じ
   <string name="media_creation_page_add_reference_image">参照画像を追加</string>
   <string name="setting_provider_page_remove_provider_override">プロバイダーのオーバーライドを削除</string>
   <string name="error_card_copy_message">エラーメッセージをコピー</string>
+  <string name="chat_workspace_file_open">開く</string>
+  <string name="chat_workspace_file_actions">ワークスペースのファイル操作</string>
+  <string name="chat_workspace_file_more">他のファイルを確認</string>
+  <string name="chat_workspace_file_unavailable">ワークスペースのファイルは利用できないか、削除されました。</string>
+  <string name="chat_workspace_file_missing_names">利用不可または削除済み · %1$s</string>
+  <string name="chat_workspace_file_unbound">ワークスペースが未設定か、ファイルのパスが利用できません。</string>
+  <string name="chat_workspace_file_delivery_failed">ワークスペースのファイルを転送できませんでした。</string>
+  <string name="chat_workspace_file_too_large">ファイルが大きすぎるため、開いたり共有したりできません。先に保存してください。</string>
 </resources>
