@@ -109,12 +109,14 @@ internal fun classifyPhoneUseAction(args: JsonElement): PhoneUsePolicyDecision {
     }
 }
 
-/** Classifies visible screen evidence. A missing app identity is deliberately unknown. */
+internal val PhoneScreen.incomplete: Boolean get() = truncated || omittedCoveredCount > 0
+
+private fun PhoneScreen.hasIdentity() =
+    !packageName.isNullOrBlank() || !appLabel.isNullOrBlank() || packages.any { it.isNotBlank() }
+
+/** Check visible sensitive evidence even when the tree is incomplete, so observe can redact it. */
 internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecision {
-    if (screen == null || (screen.packageName.isNullOrBlank() && screen.appLabel.isNullOrBlank() && screen.packages.isEmpty())) {
-        return PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
-    }
-    if (screen.truncated || screen.omittedCoveredCount > 0) {
+    if (screen == null || !screen.hasIdentity()) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
     }
 
@@ -169,28 +171,22 @@ internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecisio
     if (authorizationPackage || authorizationWindow || systemIdentity && containsAny(screenText, systemAuthorizationTerms)) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.SYSTEM_AUTHORIZATION)
     }
+    if (screen.incomplete) {
+        return PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
+    }
     return PhoneUsePolicyDecision(PhoneUsePolicyTier.CONFIRMATION)
 }
 
 /** Combines action and screen policy. Screenshots must prove the current screen is safe. */
 internal fun classifyPhoneUseRequest(args: JsonElement, screen: PhoneScreen?): PhoneUsePolicyDecision {
     val actionDecision = classifyPhoneUseAction(args)
-    if (actionDecision.tier == PhoneUsePolicyTier.UNKNOWN) return actionDecision
-    if (actionDecision.tier == PhoneUsePolicyTier.READ_ONLY) {
-        val action = (args as? JsonObject)?.stringValue("action")?.trim()?.lowercase(Locale.ROOT)
-        // observe/list_apps/wait return non-visual host data. A screenshot includes the
-        // complete display and must fail closed when its current screen is sensitive or
-        // cannot be classified.
-        if (action == "list_apps" || action == "wait") return actionDecision
-        val screenDecision = classifyPhoneUseScreen(screen)
-        if (screenDecision.tier == PhoneUsePolicyTier.UNKNOWN) return screenDecision
-        if (action == "screenshot" && screenDecision.mustHandBack) return screenDecision
-        return actionDecision
-    }
-
-    val screenDecision = classifyPhoneUseScreen(screen)
+    if (actionDecision.mustHandBack) return actionDecision
     val action = (args as? JsonObject)?.stringValue("action")?.trim()?.lowercase(Locale.ROOT)
+    if (action == "list_apps" || action == "wait") return actionDecision
+    // Only observe has a redacted, text-only representation of a partial or sensitive screen.
+    if (action == "observe" && screen?.hasIdentity() == true) return actionDecision
     if (screen == null && action == "open_app") return actionDecision
+    val screenDecision = classifyPhoneUseScreen(screen)
     if (screenDecision.mustHandBack) return screenDecision
 
     val objectArgs = args as? JsonObject

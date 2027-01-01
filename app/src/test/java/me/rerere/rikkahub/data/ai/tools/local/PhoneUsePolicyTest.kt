@@ -121,18 +121,57 @@ class PhoneUsePolicyTest {
     }
 
     @Test
-    fun `missing or incomplete screen evidence fails closed`() {
+    fun `missing screen or identity fails closed except for a confirmed initial app launch`() {
         assertEquals(PhoneUsePolicyTier.UNKNOWN, classifyPhoneUseRequest(args("tap"), null).tier)
         assertEquals(PhoneUsePolicyTier.UNKNOWN, classifyPhoneUseRequest(args("observe"), null).tier)
-        assertTrue(classifyPhoneUseRequest(args("observe"), screen().copy(truncated = true)).mustHandBack)
-        assertEquals(
-            PhoneUsePolicyTier.UNKNOWN,
-            classifyPhoneUseRequest(args("tap"), screen().copy(truncated = true)).tier
-        )
-        assertEquals(
-            PhoneUsePolicyTier.UNKNOWN,
-            classifyPhoneUseRequest(args("tap"), screen().copy(omittedCoveredCount = 1)).tier,
-        )
+        assertTrue(classifyPhoneUseRequest(args("open_app"), null).needsHostApproval)
+        val missing = screen().copy(packageName = null, appLabel = null, packages = emptySet(), truncated = true)
+        for (action in listOf("observe", "screenshot", "tap", "open_app")) {
+            assertTrue(action, classifyPhoneUseRequest(args(action), missing).mustHandBack)
+        }
+    }
+
+    @Test
+    fun `only text observation can use partial evidence`() {
+        for (partial in listOf(
+            screen().copy(truncated = true),
+            screen().copy(omittedCoveredCount = 1, keyboardVisible = true),
+            screen().copy(truncated = true, omittedCoveredCount = 2),
+        )) {
+            assertTrue(classifyPhoneUseRequest(args("observe"), partial).isReadOnly)
+            for (action in listOf("screenshot", "tap", "type", "swipe", "open_app", "press")) {
+                val decision = classifyPhoneUseRequest(args(action), partial)
+                assertEquals(action, PhoneUsePolicyTier.UNKNOWN, decision.tier)
+                assertFalse(action, decision.needsHostApproval)
+                assertTrue(action, decision.mustHandBack)
+            }
+        }
+    }
+
+    @Test
+    fun `sensitive evidence takes precedence over truncation and occlusion`() {
+        for (label in listOf("Password", "Verification code", "Confirm payment", "Lock screen")) {
+            val screen = screen(label = label).copy(truncated = true, omittedCoveredCount = 2)
+            assertTrue(classifyPhoneUseRequest(args("observe"), screen).isReadOnly)
+            for (action in listOf("screenshot", "type", "tap", "open_app")) {
+                val decision = classifyPhoneUseRequest(args(action), screen)
+                assertEquals(action, PhoneUsePolicyTier.HAND_BACK, decision.tier)
+                assertFalse(action, decision.needsHostApproval)
+            }
+        }
+    }
+
+    @Test
+    fun `protected keys skip confirmation even on an ordinary screen`() {
+        for (key in listOf("lock_screen", "POWER_DIALOG", "accessibility_shortcut")) {
+            val input = buildJsonObject {
+                put("action", "press")
+                put("key", key)
+            }
+            val decision = classifyPhoneUseRequest(input, screen())
+            assertFalse(key, decision.needsHostApproval)
+            assertTrue(key, decision.mustHandBack)
+        }
     }
 
     @Test

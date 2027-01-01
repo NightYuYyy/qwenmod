@@ -1,8 +1,8 @@
 package me.rerere.rikkahub.phoneuse
 
 import android.accessibilityservice.AccessibilityService
-import android.annotation.SuppressLint
 import android.accessibilityservice.GestureDescription
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -41,6 +41,7 @@ private const val MAX_LABEL_CHARS = 80
 
 // GestureDescription 一次手势最多允许 10 根手指
 private const val MAX_GESTURE_FINGERS = 10
+
 // 节点自己不接受动作时最多往上找几层父节点
 private const val NODE_ACTION_ANCESTOR_DEPTH = 4
 private const val UI_IDLE_POLL_MS = 80L
@@ -219,7 +220,9 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
             val type = w.type
             if (type != AccessibilityWindowInfo.TYPE_APPLICATION &&
                 !(type == AccessibilityWindowInfo.TYPE_SYSTEM && w.isFocused)
-            ) continue
+            ) {
+                continue
+            }
             val root = runCatching { w.root }.getOrNull() ?: continue
             val pkg = root.packageName?.toString()
             if (pkg == packageName) {
@@ -336,7 +339,8 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
                         maxLength = if (node.isEditable) node.maxTextLength.takeIf { it > 0 } else null,
                         // r13: getStateDescription 是 API 30 新增的，低版本直接读会崩溃
                         stateDescription = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            @Suppress("NewApi") node.stateDescription?.toString()?.takeIf { it.isNotBlank() }
+                            @Suppress("NewApi")
+                            node.stateDescription?.toString()?.takeIf { it.isNotBlank() }
                         } else {
                             null
                         },
@@ -355,7 +359,6 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
                             )
                         },
                         actions = node.actionList.mapNotNull { actionName(it.id) },
-
                     )
                     candidates += RawCandidate(
                         node = node,
@@ -513,20 +516,21 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
     private fun actionName(id: Int): String? {
         // ACTION_IME_ENTER 等是 API 30 才有的静态字段，低版本访问会 NoSuchFieldError，按系统版本分支
         val imeEnterId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            @Suppress("NewApi") AccessibilityAction.ACTION_IME_ENTER.id
+            @Suppress("NewApi")
+            AccessibilityAction.ACTION_IME_ENTER.id
         } else {
             Int.MIN_VALUE
         }
         return when (id) {
             AccessibilityAction.ACTION_CLICK.id -> "click"
-        AccessibilityAction.ACTION_LONG_CLICK.id -> "long_click"
-        AccessibilityAction.ACTION_SCROLL_FORWARD.id -> "scroll_forward"
-        AccessibilityAction.ACTION_SCROLL_BACKWARD.id -> "scroll_backward"
-        AccessibilityAction.ACTION_EXPAND.id -> "expand"
-        AccessibilityAction.ACTION_COLLAPSE.id -> "collapse"
-        AccessibilityAction.ACTION_SELECT.id -> "select"
-        AccessibilityAction.ACTION_CLEAR_SELECTION.id -> "clear_selection"
-        AccessibilityAction.ACTION_DISMISS.id -> "dismiss"
+            AccessibilityAction.ACTION_LONG_CLICK.id -> "long_click"
+            AccessibilityAction.ACTION_SCROLL_FORWARD.id -> "scroll_forward"
+            AccessibilityAction.ACTION_SCROLL_BACKWARD.id -> "scroll_backward"
+            AccessibilityAction.ACTION_EXPAND.id -> "expand"
+            AccessibilityAction.ACTION_COLLAPSE.id -> "collapse"
+            AccessibilityAction.ACTION_SELECT.id -> "select"
+            AccessibilityAction.ACTION_CLEAR_SELECTION.id -> "clear_selection"
+            AccessibilityAction.ACTION_DISMISS.id -> "dismiss"
             AccessibilityAction.ACTION_SET_TEXT.id -> "set_text"
             imeEnterId -> "ime_enter"
             else -> null
@@ -668,7 +672,9 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
 
         // 用第一根手指的起点和终点给用户看个大概轨迹
         val firstStart = segments.first().strokes.first().points.first()
-        val firstEnd = segments.asReversed().firstNotNullOfOrNull { it.strokes.first().points.lastOrNull() } ?: firstStart
+        val firstEnd = segments.asReversed().firstNotNullOfOrNull {
+            it.strokes.first().points.lastOrNull()
+        } ?: firstStart
         val totalDuration = segments.sumOf { it.strokes.first().durationMs }
         return withContext(Dispatchers.Main) {
             indicator.show(firstStart.x, firstStart.y, firstEnd.x, firstEnd.y, totalDuration)
@@ -754,7 +760,9 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         return BuiltStroke(path, PhonePoint(endX, endY))
     }
 
-    private suspend fun dispatchAndWait(gesture: GestureDescription): Boolean = suspendCancellableCoroutine { continuation ->
+    private suspend fun dispatchAndWait(
+        gesture: GestureDescription,
+    ): Boolean = suspendCancellableCoroutine { continuation ->
         val dispatched = dispatchGesture(
             gesture,
             object : GestureResultCallback() {
@@ -846,8 +854,14 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         PhoneKey.POWER_DIALOG -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
         PhoneKey.LOCK_SCREEN -> performGlobalActionIfSupported(GLOBAL_ACTION_LOCK_SCREEN, Build.VERSION_CODES.P)
         PhoneKey.TAKE_SCREENSHOT -> performGlobalActionIfSupported(GLOBAL_ACTION_TAKE_SCREENSHOT, Build.VERSION_CODES.S)
-        PhoneKey.TOGGLE_SPLIT_SCREEN -> performGlobalActionIfSupported(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN, Build.VERSION_CODES.S)
-        PhoneKey.ACCESSIBILITY_SHORTCUT -> performGlobalActionIfSupported(GLOBAL_ACTION_ACCESSIBILITY_SHORTCUT, Build.VERSION_CODES.S)
+        PhoneKey.TOGGLE_SPLIT_SCREEN -> performGlobalActionIfSupported(
+            GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN,
+            Build.VERSION_CODES.S,
+        )
+        PhoneKey.ACCESSIBILITY_SHORTCUT -> performGlobalActionIfSupported(
+            GLOBAL_ACTION_ACCESSIBILITY_SHORTCUT,
+            Build.VERSION_CODES.S,
+        )
         PhoneKey.ENTER -> withContext(Dispatchers.Default) {
             check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 "Enter needs Android 11 or later. Tap the search or send button on screen instead."

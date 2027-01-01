@@ -1,20 +1,36 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.agent.AgentEvent
+import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.agent.AgentHooks
+import me.rerere.ai.agent.AgentRequest
+import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
+import me.rerere.ai.provider.Provider
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.local.buildPhoneUseTool
 import me.rerere.rikkahub.data.ai.tools.local.phoneUseActionOf
 import me.rerere.rikkahub.data.ai.tools.local.describe
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.toMessageNode
 import me.rerere.rikkahub.phoneuse.PhoneApp
 import me.rerere.rikkahub.phoneuse.PhoneBounds
 import me.rerere.rikkahub.phoneuse.PhoneCollectionInfo
@@ -30,6 +46,10 @@ import me.rerere.rikkahub.phoneuse.PhoneLayerPolicy
 import me.rerere.rikkahub.phoneuse.PhoneScreen
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.phoneuse.PhoneWindowSnapshot
+import me.rerere.rikkahub.service.ConversationSession
+import me.rerere.rikkahub.service.FakeConversationStore
+import me.rerere.rikkahub.service.TurnResult
+import me.rerere.rikkahub.service.launchToolApproval
 import me.rerere.rikkahub.ui.components.message.forPreview
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +57,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.uuid.Uuid
 
 class PhoneUseToolTest {
     private val manager = PhoneUseManager()
@@ -54,8 +75,287 @@ class PhoneUseToolTest {
         isCheckedInSystem = { checkedInSystem },
     )
 
-    private suspend fun call(build: JsonObjectBuilder.() -> Unit): String =
-        tool.execute(buildJsonObject(build)).filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+    // Start at the tool boundary and pause after the batch. No model, network or device.
+    private suspend fun runBatch(vararg calls: UIMessagePart.Tool): AgentEvent.Finished {
+        val request = AgentRequest(
+            provider = object : Provider<ProviderSetting> {
+                override suspend fun listModels(providerSetting: ProviderSetting) = error("offline")
+
+                override suspend fun generateText(
+                    providerSetting: ProviderSetting,
+                    messages: List<UIMessage>,
+                    params: TextGenerationParams,
+                ) = error("offline")
+
+                override suspend fun streamText(
+                    providerSetting: ProviderSetting,
+                    messages: List<UIMessage>,
+                    params: TextGenerationParams,
+                ) = error("offline")
+            },
+            providerSetting = ProviderSetting.OpenAI(),
+            messages = listOf(UIMessage.assistant("").copy(parts = calls.toList())),
+            tools = { listOf(tool) },
+        )
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>) = error("offline")
+            override suspend fun shouldPause(message: UIMessage) = true
+        }
+        return runAgent(request, hooks).last() as AgentEvent.Finished
+    }
+
+    private fun request(args: JsonObject, id: String = "step") = UIMessagePart.Tool(id, tool.name, args.toString())
+
+    private suspend fun pending(args: JsonObject): UIMessagePart.Tool {
+        val result = runBatch(request(args))
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("step")), result.reason)
+        return result.message.getTools().single().also { assertTrue(it.isPending) }
+    }
+
+    private suspend fun resume(call: UIMessagePart.Tool): String {
+        val result = runBatch(call.copy(approvalState = ToolApprovalState.Approved))
+        assertEquals(AgentFinishReason.Paused, result.reason)
+        return result.message.getTools().single().output.text()
+    }
+
+    private fun List<UIMessagePart>.text() = filterIsInstance<UIMessagePart.Text>().joinToString("\n") { it.text }
+
+    private suspend fun call(build: JsonObjectBuilder.() -> Unit): String {
+        val args = buildJsonObject(build)
+        return if (tool.needsApproval(args)) resume(pending(args)) else tool.execute(args).text()
+    }
+
+    private val tap = buildJsonObject { put("action", "tap"); put("element", 0) }
+    private val observe = buildJsonObject { put("action", "observe") }
+
+    @Test
+    fun `unobserved tap stays blocked when a sibling observes before execution`() = runTest {
+        manager.attach(controller)
+        assertFalse(tool.needsApproval(tap))
+        val batch = runBatch(request(observe, "read"), request(tap))
+        assertEquals(AgentFinishReason.Paused, batch.reason)
+        assertTrue(batch.message.getTools().first().output.text().contains("Elements"))
+        assertTrue(batch.message.getTools().last().output.text().contains("stopped"))
+        assertTrue(controller.gestures.isEmpty())
+        assertEquals(1, controller.captureCalls)
+        assertTrue(tool.needsApproval(tap))
+        assertTrue(tool.execute(tap).text().contains("stopped"))
+        assertTrue(controller.gestures.isEmpty())
+    }
+
+    @Test
+    fun `pending and missing approval evidence cannot dispatch`() = runTest {
+        manager.attach(controller)
+        assertTrue(tool.execute(observe).text().contains("Elements"))
+        val card = pending(tap)
+        assertTrue(controller.gestures.isEmpty())
+        assertTrue(resume(card.copy(metadata = null)).contains("stopped"))
+        assertTrue(controller.gestures.isEmpty())
+        assertEquals(1, controller.captureCalls)
+        assertTrue(resume(pending(tap)).contains("tap done"))
+        assertEquals(1, controller.gestures.size)
+    }
+
+    @Test
+    fun `lost overlay or service timeout after approval dispatches nothing`() = runTest {
+        manager.attach(controller)
+        assertTrue(tool.execute(observe).text().contains("Elements"))
+        val beforeOverlayLoss = pending(tap)
+        floatingWindowOn = false
+        assertFalse(tool.needsApproval(tap))
+        assertTrue(resume(beforeOverlayLoss).contains("floating window"))
+        floatingWindowOn = true
+        val beforeDisconnect = pending(tap)
+        checkedInSystem = true
+        manager.detach(controller)
+        assertTrue(resume(beforeDisconnect).contains("turn it off and on again"))
+        assertTrue(controller.gestures.isEmpty())
+        assertFalse(manager.acting.value)
+    }
+
+    @Test
+    fun `session decisions resume the exact pending call and only approval dispatches`() = runTest {
+        manager.attach(controller)
+        assertTrue(tool.execute(observe).text().contains("Elements"))
+        for (decision in listOf(ToolApprovalState.Denied("declined"), ToolApprovalState.Approved)) {
+            val card = pending(tap)
+            val reply = UIMessage.assistant("").copy(parts = listOf(card))
+            val initial = Conversation.ofId(Uuid.random(), messages = listOf(reply.toMessageNode()))
+            val store = FakeConversationStore()
+            val session = ConversationSession(initial.id, initial, backgroundScope, store, {})
+            session.initialize(load = { initial })
+            assertTrue(controller.gestures.isEmpty())
+            var output: String? = null
+            session.launchToolApproval(
+                card.toolCallId, decision, MutableSharedFlow(),
+                appInForeground = { true },
+                createJob = { _, block -> backgroundScope.launch(start = CoroutineStart.LAZY) { block() } },
+                initialize = {},
+                continueTurn = {
+                    val decided = session.state.value.currentMessages.single().getTools().single()
+                    assertEquals(card.copy(approvalState = decision), decided)
+                    val result = runBatch(decided)
+                    output = result.message.getTools().single().output.text()
+                    TurnResult.Finished(result.reason)
+                },
+                onFailure = { throw it },
+            )
+            session.getJob()?.join()
+            val allowed = decision == ToolApprovalState.Approved
+            val expected = if (allowed) "tap done" else "declined"
+            assertTrue(checkNotNull(output).contains(expected))
+            assertEquals(if (allowed) 1 else 0, controller.gestures.size)
+        }
+    }
+
+    @Test
+    fun `a new observation in the approved batch invalidates the previously approved tap`() = runTest {
+        manager.attach(controller)
+        assertTrue(tool.execute(observe).text().contains("Elements"))
+        val result = runBatch(request(observe, "read"), request(tap))
+        assertEquals(AgentFinishReason.AwaitingApproval(setOf("step")), result.reason)
+        assertEquals(1, controller.captureCalls)
+        val calls = result.message.getTools()
+        val resumed = runBatch(calls.first(), calls.last().copy(approvalState = ToolApprovalState.Approved))
+        assertTrue(resumed.message.getTools().last().output.text().contains("target changed"))
+        assertEquals(2, controller.captureCalls)
+        assertTrue(controller.gestures.isEmpty())
+    }
+
+    @Test
+    fun `truncated and keyboard covered screens allow repeated structural reads only`() = runTest {
+        manager.attach(controller)
+        controller.firstLabel = "private label"
+        controller.extraElements = listOf(
+            coveredText.copy(label = "private covered text"),
+            coveredText.copy(
+                index = 4, covered = false, editable = true, label = "private value",
+                error = "private error", stateDescription = "private state", resourceId = "private_id",
+            ),
+        )
+        for ((truncated, count) in listOf(true to 0, false to 3, true to 3)) {
+            controller.truncated = truncated
+            controller.omittedCoveredCount = count
+            repeat(2) {
+                val result = tool.execute(observe).text()
+                assertTrue(result, "Incomplete observation" in result)
+                assertTrue(result, "text redacted" in result)
+                assertTrue(result, "[0] clickable" in result)
+                assertFalse(result, "private" in result)
+                assertFalse(result, "[3]" in result)
+                assertEquals(truncated, "truncated" in result)
+                assertEquals(count > 0, "Keyboard: visible" in result)
+                assertEquals(count > 0, "3 element(s) were omitted" in result)
+            }
+            for (action in declaredActions - setOf("observe", "wait", "list_apps")) {
+                val args = buildJsonObject {
+                    put("action", action)
+                    put("element", 0)
+                    put("app", "Demo")
+                    put("key", "home")
+                }
+                assertFalse(action, tool.needsApproval(args))
+                assertTrue(action, tool.execute(args).text().contains("stopped for your safety"))
+            }
+        }
+        assertEquals(6, controller.captureCalls)
+        assertEquals(0, controller.screenshotCalls)
+        assertTrue(savedScreenshots.isEmpty())
+        assertTrue(controller.gestures.isEmpty())
+        assertTrue(controller.nodeActions.isEmpty())
+        assertTrue(controller.texts.isEmpty())
+        assertTrue(controller.keys.isEmpty())
+        assertTrue(controller.opened.isEmpty())
+        assertTrue(controller.strokeGestures.isEmpty())
+    }
+
+    @Test
+    fun `sensitive observations hide field and sibling values without asking for approval`() = runTest {
+        manager.attach(controller)
+        for (truncated in listOf(false, true)) {
+            controller.truncated = truncated
+            for (label in listOf("Password", "Verification code", "Confirm payment", "Lock screen")) {
+                controller.firstLabel = label
+                controller.extraElements = listOf(coveredText.copy(
+                    covered = false, label = "123456", error = "secret", stateDescription = "secret",
+                ))
+                val output = tool.execute(observe).text()
+                assertTrue(output, "Sensitive screen" in output)
+                assertFalse(output, "123456" in output || "secret" in output || label in output)
+                assertFalse(tool.needsApproval(tap))
+                val result = runBatch(request(tap))
+                assertEquals(AgentFinishReason.Paused, result.reason)
+                assertTrue(result.message.getTools().single().output.text().contains("stopped for your safety"))
+                assertTrue(call { put("action", "screenshot") }.contains("stopped for your safety"))
+            }
+        }
+        assertTrue(controller.gestures.isEmpty())
+        assertEquals(0, controller.screenshotCalls)
+    }
+
+    @Test
+    fun `approved actions never type into or expose a newly sensitive screen`() = runTest {
+        manager.attach(controller)
+        assertTrue(tool.execute(observe).text().contains("Elements"))
+        val type = buildJsonObject {
+            put("action", "type")
+            put("element", 1)
+            put("submit", true)
+            put("text", "private typed text")
+        }
+        val card = pending(type)
+        assertFalse(card.metadata.toString().contains("private typed text"))
+        assertFalse(card.forPreview().input.contains("private typed text"))
+        controller.firstLabel = "Verification code"
+        assertTrue(resume(card).contains("target changed"))
+        assertTrue(controller.texts.isEmpty())
+        assertTrue(controller.keys.isEmpty())
+        controller.firstLabel = "Send"
+        controller.afterGesture = { controller.firstLabel = "Payment 987654" }
+        val result = resume(pending(tap))
+        assertTrue(result, "Sensitive screen" in result)
+        assertFalse(result, "987654" in result)
+        assertFalse(tool.needsApproval(type))
+        assertTrue(tool.execute(type).text().contains("stopped for your safety"))
+        assertTrue(controller.texts.isEmpty())
+    }
+
+    @Test
+    fun `initial app launch requires approval and a later launch rechecks the observed screen`() = runTest {
+        manager.attach(controller)
+        val open = buildJsonObject { put("action", "open_app"); put("app", "Demo") }
+        assertTrue(tool.execute(open).text().contains("stopped"))
+        val first = pending(open)
+        assertEquals(0, controller.captureCalls)
+        assertTrue(controller.opened.isEmpty())
+        assertTrue(resume(first).contains("Opened Demo"))
+        assertEquals(listOf("com.demo"), controller.opened)
+        val next = pending(open)
+        controller.firstLabel = "Confirm payment"
+        assertTrue(resume(next).contains("target changed"))
+        assertEquals(listOf("com.demo"), controller.opened)
+        assertEquals(1, controller.captureCalls)
+    }
+
+    @Test
+    fun `protected keys and invalid targets never prompt or dispatch`() = runTest {
+        manager.attach(controller)
+        controller.extraElements = listOf(coveredText)
+        assertTrue(tool.execute(observe).text().contains("Elements"))
+        for (key in listOf("lock_screen", "power_dialog", "ACCESSIBILITY_SHORTCUT")) {
+            val args = buildJsonObject { put("action", "press"); put("key", key) }
+            assertFalse(tool.needsApproval(args))
+            assertTrue(tool.execute(args).text().contains("stopped for your safety"))
+        }
+        for (index in listOf(3, 19)) {
+            val args = buildJsonObject { put("action", "tap"); put("element", index) }
+            assertFalse(tool.needsApproval(args))
+            assertTrue(runBatch(request(args)).message.getTools().single().output.text().contains("Element $index"))
+        }
+        assertTrue(controller.gestures.isEmpty())
+        assertTrue(controller.keys.isEmpty())
+        assertEquals(1, controller.captureCalls)
+    }
 
     @Test
     fun `fails with guidance when the accessibility service is off`() = runTest {
@@ -64,10 +364,14 @@ class PhoneUseToolTest {
     }
 
     @Test
-    fun `read only actions skip approval while ordinary actions require it`() {
+    fun `read only actions skip approval while ordinary actions require it`() = runTest {
+        manager.attach(controller)
         assertFalse(tool.needsApproval(buildJsonObject { put("action", "observe") }))
         assertFalse(tool.needsApproval(buildJsonObject { put("action", "screenshot") }))
-        assertTrue(tool.needsApproval(buildJsonObject { put("action", "tap") }))
+        assertFalse(tool.needsApproval(tap))
+        assertTrue(tool.needsApproval(buildJsonObject { put("action", "open_app"); put("app", "Demo") }))
+        assertTrue(tool.execute(observe).text().contains("Elements"))
+        assertTrue(tool.needsApproval(tap))
         assertFalse(tool.needsApproval(buildJsonObject { put("action", "unknown") }))
     }
 
@@ -111,7 +415,10 @@ class PhoneUseToolTest {
                 scrollable = false, checked = null, focused = true, password = true, inputType = "password",
             ),
         )
-        call { put("action", "observe") }
+        val observation = call { put("action", "observe") }
+        assertTrue(observation, "Sensitive screen" in observation)
+        assertFalse(observation, "Password" in observation)
+        assertFalse(tool.needsApproval(tap))
         val output = call {
             put("action", "tap")
             put("element", 0)
@@ -215,8 +522,9 @@ class PhoneUseToolTest {
             put("element", 0)
         }
         assertTrue(tool.needsApproval(click))
+        val pendingClick = pending(click)
         controller.firstLabel = "Delete"
-        assertTrue(tool.execute(click).filterIsInstance<UIMessagePart.Text>().single().text.contains("target changed"))
+        assertTrue(resume(pendingClick).contains("target changed"))
         assertTrue(controller.nodeActions.isEmpty())
         assertEquals(1, controller.captureCalls)
 
@@ -227,8 +535,9 @@ class PhoneUseToolTest {
             put("y", 500)
         }
         assertTrue(tool.needsApproval(tap))
+        val pendingTap = pending(tap)
         controller.visible = listOf("com.other")
-        assertTrue(tool.execute(tap).filterIsInstance<UIMessagePart.Text>().single().text.contains("target changed"))
+        assertTrue(resume(pendingTap).contains("target changed"))
         assertTrue(controller.gestures.isEmpty())
         assertEquals(2, controller.captureCalls)
     }
@@ -237,17 +546,15 @@ class PhoneUseToolTest {
     fun `new observe cannot rebind a pending approval to another element`() = runTest {
         manager.attach(controller)
         call { put("action", "observe") }
-        val tap = buildJsonObject {
-            put("action", "tap")
-            put("element", 0)
-        }
         assertTrue(tool.needsApproval(tap))
+        val old = pending(tap)
         controller.firstLabel = "Delete"
         call { put("action", "observe") }
-        assertTrue(tool.execute(tap).filterIsInstance<UIMessagePart.Text>().single().text.contains("target changed"))
+        val replacement = pending(tap)
+        assertTrue(resume(old).contains("target changed"))
         assertTrue(controller.gestures.isEmpty())
         assertTrue(tool.needsApproval(tap))
-        tool.execute(tap)
+        assertTrue(resume(replacement).contains("tap done"))
         assertEquals(1, controller.gestures.size)
     }
 
@@ -392,7 +699,7 @@ class PhoneUseToolTest {
         assertTrue(controller.texts.isEmpty())
 
         for (action in actionsWithoutElement) {
-            act(action) { put("element", 3) }.getOrThrow()
+            assertTrue(act(action) { put("element", 3) }.getOrThrow().isNotEmpty())
         }
     }
 
@@ -569,7 +876,7 @@ class PhoneUseToolTest {
                 resourceId = null,
                 left = 100, top = 300, right = 500, bottom = 360,
                 clickable = false, editable = true, scrollable = false, checked = null, focused = false,
-                enabled = false, selected = true, password = true, inputType = "number", maxLength = 8,
+                enabled = false, selected = true, inputType = "number", maxLength = 8,
                 stateDescription = "Half", error = "Too short",
                 range = PhoneRangeInfo("percent", 0f, 1f, 0.5f),
                 collection = PhoneCollectionInfo(3, 4, false),
@@ -580,7 +887,7 @@ class PhoneUseToolTest {
         val output = call { put("action", "observe") }
         assertTrue(
             output.contains(
-                "[3] EditText \"Volume\" editable password input=number maxlen=8 selected disabled " +
+                "[3] EditText \"Volume\" editable input=number maxlen=8 selected disabled " +
                     "state=\"Half\" error=\"Too short\" range=0.5/0-1 items=3 cols=4 row=1 col=2 span=1x2 heading actions=expand"
             )
         )
@@ -632,7 +939,7 @@ class PhoneUseToolTest {
     }
 
     @Test
-    fun `elements omitted as covered are counted with a way to tap them`() {
+    fun `elements omitted as covered are counted without recommending blocked actions`() {
         val screen = PhoneScreen(
             packageName = "com.example",
             appLabel = null,
@@ -648,7 +955,9 @@ class PhoneUseToolTest {
         )
         val out = describe(screen)
         assertTrue(out, "3 element(s) were omitted because they look covered" in out)
-        assertTrue(out, "action=tap with 'x','y'" in out)
+        assertTrue(out, "Incomplete observation" in out)
+        assertFalse(out, "action=tap" in out)
+        assertTrue(out, "Screenshots and actions are blocked" in out)
 
         assertFalse("omitted because" in describe(screen.copy(omittedCoveredCount = 0)))
     }
@@ -687,6 +996,7 @@ class PhoneUseToolTest {
 
         var firstLabel = "Send"
         var truncated = false
+        var omittedCoveredCount = 0
         var afterNodeAction: () -> Unit = {}
 
         override suspend fun captureScreen(): PhoneScreen {
@@ -700,13 +1010,14 @@ class PhoneUseToolTest {
             appLabel = "Demo",
             width = 1080,
             height = 2400,
-            keyboardVisible = false,
+            keyboardVisible = omittedCoveredCount > 0,
             elements = listOf(
                 element(0, "Button", firstLabel, 440, 1100, 640, 1300, clickable = true),
                 element(1, "EditText", "Message", 0, 2100, 540, 2220, editable = true, focused = true),
                 element(2, "ImageView", "", 900, 100, 1000, 200, clickable = true, resourceId = "btn_more"),
             ) + extraElements,
             truncated = truncated,
+            omittedCoveredCount = omittedCoveredCount,
         )
 
         override suspend fun isSnapshotCurrent(snapshot: PhoneScreen): Boolean =
