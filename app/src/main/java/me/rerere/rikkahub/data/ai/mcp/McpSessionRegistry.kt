@@ -75,24 +75,19 @@ private class McpSession(initialConfig: McpServerConfig) {
     val lifecycleMutex = Mutex()
     var reconnectJob: Job? = null
     var reconnectAttempt: Int = 0
-
     /** 每次配置参数变化递增，排队中的旧配置连接发现版本不符就放弃，避免重复连同一地址 */
     @Volatile
     var configRevision: Long = 1L
-
     @Volatile
     var degraded: Boolean = false
-
     @Volatile
     var degradedAt: Long = 0L
-
     @Volatile
     var degradedReason: String? = null
 
     /** 对话触发的重连，持有 [lifecycleMutex] 时发起 */
     @Volatile
     var recoveryJob: Job? = null
-
     @Volatile
     var recoveryStartedAtMs: Long? = null
 
@@ -214,12 +209,7 @@ internal class McpSessionRegistry(
         }
     }
 
-    suspend fun callTool(
-        serverId: Uuid,
-        toolName: String,
-        args: JsonObject,
-        requireReadOnly: Boolean = false,
-    ): CallToolResult {
+    suspend fun callTool(serverId: Uuid, toolName: String, args: JsonObject): CallToolResult {
         val session = sessions[serverId]
             ?: throw McpClientUnavailableException("No MCP session for server $serverId")
         // 刷新会让旧的 refresh token 失效，不能因调用方取消而丢掉刚换来的令牌
@@ -232,16 +222,6 @@ internal class McpSessionRegistry(
             ?: throw McpClientUnavailableException("MCP client $serverId is not connected")
         val sdkClient = session.client
             ?: throw McpClientUnavailableException("MCP client $serverId is not connected")
-        // Refreshing a token may have reconnected and replaced the tool list since widget admission.
-        if (requireReadOnly) {
-            val latest = settingsStore.settingsFlow.value.mcpServers.singleOrNull { it.id == serverId }
-            val tool = toolCatalog?.getTools(serverId)?.singleOrNull { it.name == toolName }
-            check(
-                tool != null && tool.enable && !tool.needsApproval && tool.readOnly &&
-                    latest?.commonOptions?.enable == true && hasSameConnectionParameters(latest, config) &&
-                    session.isConnected && session.client === sdkClient && isRegistered(session)
-            ) { "Read-only MCP tool is no longer available" }
-        }
         Log.i(TAG, "Calling tool $toolName on $serverId (${config.commonOptions.name})")
         return try {
             sdkClient.callTool(

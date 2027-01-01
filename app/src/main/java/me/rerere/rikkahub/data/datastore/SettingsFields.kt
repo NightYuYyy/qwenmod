@@ -143,10 +143,17 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
 
         // WebDAV
         json(WEBDAV_CONFIG, Settings::webDavConfig) { copy(webDavConfig = it) },
+        json(WEBDAV_CONFIGS, Settings::webDavConfigs) { copy(webDavConfigs = it) },
+        plain(SELECTED_WEBDAV_CONFIG, Settings::selectedWebDavConfigId) { copy(selectedWebDavConfigId = it) },
 
         // S3
         json(S3_CONFIG, Settings::s3Config) { copy(s3Config = it) },
+        json(S3_CONFIGS, Settings::s3Configs) { copy(s3Configs = it) },
+        plain(SELECTED_S3_CONFIG, Settings::selectedS3ConfigId) { copy(selectedS3ConfigId = it) },
         json(UPLOAD_S3_CONFIG, Settings::uploadS3Config) { copy(uploadS3Config = it) },
+
+        // 本地备份项目
+        json(LOCAL_BACKUP_ITEMS, Settings::localBackupItems) { copy(localBackupItems = it) },
 
         // 媒体生成
         json(MEDIA_GENERATION_PROVIDERS, Settings::mediaGenerationProviders) { copy(mediaGenerationProviders = it) },

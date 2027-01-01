@@ -158,10 +158,17 @@ class SettingsStore internal constructor(
 
         // WebDAV
         val WEBDAV_CONFIG = stringPreferencesKey("webdav_config")
+        val WEBDAV_CONFIGS = stringPreferencesKey("webdav_configs")
+        val SELECTED_WEBDAV_CONFIG = stringPreferencesKey("selected_webdav_config")
 
         // S3
         val S3_CONFIG = stringPreferencesKey("s3_config")
+        val S3_CONFIGS = stringPreferencesKey("s3_configs")
+        val SELECTED_S3_CONFIG = stringPreferencesKey("selected_s3_config")
         val UPLOAD_S3_CONFIG = stringPreferencesKey("upload_s3_config")
+
+        // 本地备份选择
+        val LOCAL_BACKUP_ITEMS = stringPreferencesKey("local_backup_items")
 
         // 媒体生成
         val MEDIA_GENERATION_PROVIDERS = stringPreferencesKey("media_generation_providers")
@@ -296,6 +303,15 @@ class SettingsStore internal constructor(
             state.value = if (normalized == updated) updated else normalized
         }
         persist()
+    }
+
+    /**
+     * 在应用级作用域里提交修改。页面或 ViewModel 销毁时不会取消，适合退出页面时的兜底保存。
+     */
+    fun updateAsync(fn: (Settings) -> Settings) {
+        scope.launch {
+            update(fn)
+        }
     }
 
     // 连续修改只写最新的一份：排队等锁的调用拿到锁时，它的修改多半已经被前一次写盘带上了。

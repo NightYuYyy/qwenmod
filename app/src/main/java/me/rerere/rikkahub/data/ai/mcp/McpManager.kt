@@ -14,10 +14,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -28,9 +26,9 @@ import me.rerere.oauth.OAuthHttpClient
 import me.rerere.oauth.OAuthLoopbackCallbackServer
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.assistant.TOOL_OUTPUT_FAILED
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.ai.tools.selector.McpToolRouting
 import me.rerere.rikkahub.data.ai.tools.selector.ToolRouterLogger
-import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.files.saveUploadFromBytes
 import me.rerere.rikkahub.data.model.Assistant
@@ -130,19 +128,6 @@ class McpManager(
     /** R38：只有连接且首次工具同步成功后才对外可见，用于可用性过滤和 unavailable_tool 分类。 */
     fun isServerConnected(serverId: Uuid): Boolean = sessionRegistry.isConnected(serverId)
 
-    /** Gives background consumers the same bounded recovery path used before chat tool calls. */
-    internal suspend fun ensureServerConnected(serverId: Uuid) {
-        // On cold start the asynchronous settings collector may not have registered this session yet.
-        if (syncingStatus.value[serverId] == null) {
-            withTimeoutOrNull(2_000L) { sessionRegistry.getStatus(serverId).first { it != McpStatus.Idle } }
-        }
-        sessionRegistry.recoverDisconnected(listOf(serverId))
-    }
-
-    /** Keep protocol errors distinct from normal chat text and avoid storing widget images. */
-    internal suspend fun callReadOnlyTool(serverId: Uuid, toolName: String, args: JsonObject): CallToolResult =
-        sessionRegistry.callTool(serverId, toolName, args, requireReadOnly = true)
-
     fun getStatus(config: McpServerConfig): Flow<McpStatus> = sessionRegistry.getStatus(config.id)
 
     /** 每轮对话盘点工具前调用，让助手启用但已断开的服务器重连，见 [McpSessionRegistry.recoverDisconnected] */
@@ -239,7 +224,5 @@ internal suspend fun CallToolResult.toToolOutput(
     }
     return if (failure != null && parts.none { it is UIMessagePart.Text }) {
         parts + UIMessagePart.Text("MCP tool failed", failure)
-    } else {
-        parts
-    }
+    } else parts
 }

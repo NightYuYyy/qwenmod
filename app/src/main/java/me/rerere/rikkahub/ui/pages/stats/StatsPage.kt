@@ -27,6 +27,7 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,11 +61,13 @@ import me.rerere.hugeicons.stroke.Rocket01
 import me.rerere.hugeicons.stroke.Upload02
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.db.dao.SourceUsage
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
+import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
@@ -86,6 +89,7 @@ fun StatsPage(vm: StatsVM = koinViewModel()) {
     val stats by vm.stats.collectAsStateWithLifecycle()
     val usage by vm.usage.collectAsStateWithLifecycle()
     val range by vm.range.collectAsStateWithLifecycle()
+    val navController = LocalNavController.current
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -95,6 +99,20 @@ fun StatsPage(vm: StatsVM = koinViewModel()) {
             LargeFlexibleTopAppBar(
                 title = { Text(stringResource(R.string.stats_page_title)) },
                 navigationIcon = { BackButton() },
+                actions = {
+                    TextButton(
+                        onClick = { navController.navigate(Screen.SettingTokenPricing) },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.PercentCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.stats_page_price_settings))
+                    }
+                },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
             )
@@ -904,10 +922,18 @@ private fun StatCard(
 private fun niceCeil(value: Long): Long {
     if (value <= 0) return 0
     var magnitude = 1L
-    while (magnitude * 10 <= value) magnitude *= 10
-    return listOf(10L, 15L, 20L, 25L, 30L, 40L, 50L, 60L, 80L, 100L)
-        .map { it * magnitude / 10 }
-        .first { it >= value }
+    // 用除法判断，避免接近 Long.MAX_VALUE 时 magnitude * 10 溢出成负数甚至 0 导致死循环
+    while (magnitude <= value / 10) magnitude *= 10
+    for (factor in listOf(10L, 15L, 20L, 25L, 30L, 40L, 50L, 60L, 80L, 100L)) {
+        val candidate = if (magnitude == 1L) {
+            factor / 10
+        } else {
+            val scale = magnitude / 10
+            if (factor > Long.MAX_VALUE / scale) Long.MAX_VALUE else factor * scale
+        }
+        if (candidate >= value) return candidate
+    }
+    return Long.MAX_VALUE
 }
 
 // 刻度用的紧凑数字，去掉末尾多余的 0（500K、2.5M 而不是 500.0K、2.50M）

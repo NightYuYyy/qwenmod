@@ -22,9 +22,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -180,6 +182,31 @@ internal fun PricingEditor(
         showValidationErrors = false
     }
 
+    // 退出页面或条目滚出视口时兜底保存：输入框还有焦点直接返回时不会触发失焦保存。
+    // 用 rememberUpdatedState 保证 onDispose 读到的是最新草稿，而不是首次组合时的旧值。
+    val latestPricing by rememberUpdatedState(pricing)
+    val latestInput by rememberUpdatedState(input)
+    val latestCached by rememberUpdatedState(cached)
+    val latestOutput by rememberUpdatedState(output)
+    val latestMultiplier by rememberUpdatedState(multiplier)
+    val latestCurrency by rememberUpdatedState(currency)
+    val latestOnChange by rememberUpdatedState(onChange)
+    DisposableEffect(providerId, modelId) {
+        onDispose {
+            val updated = (latestPricing ?: TokenPricing(providerId, modelId))
+                .withPriceInputs(
+                    latestInput,
+                    latestCached,
+                    latestOutput,
+                    latestMultiplier,
+                    latestCurrency,
+                )
+            if (updated != null && updated != latestPricing) {
+                latestOnChange(updated)
+            }
+        }
+    }
+
     val inputError = showValidationErrors && parsePrice(input) == null
     val cachedError = showValidationErrors && cached.isNotBlank() && parsePrice(cached) == null
     val outputError = showValidationErrors && parsePrice(output) == null
@@ -230,7 +257,17 @@ internal fun PricingEditor(
                 pricingCurrencies.forEachIndexed { index, option ->
                     SegmentedButton(
                         selected = currency == option,
-                        onClick = { currency = option },
+                        onClick = {
+                            currency = option
+                            // 币种是单独的按钮，不触发输入框失焦；已有一口价或新填了有效价格的立即保存
+                            if (pricing != null ||
+                                TokenPricing(providerId, modelId).withPriceInputs(
+                                    input, cached, output, multiplier, option
+                                ) != null
+                            ) {
+                                saveAfterValidation(clearFocus = false)
+                            }
+                        },
                         shape = SegmentedButtonDefaults.itemShape(index, pricingCurrencies.size),
                     ) {
                         Text(option)

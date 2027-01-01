@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.pages.backup.tabs
 
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +22,8 @@ import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.backup.BackupVM
 import me.rerere.rikkahub.ui.pages.backup.components.BackupFileInfo
 import me.rerere.rikkahub.ui.pages.backup.components.BackupFilesSheet
+import me.rerere.rikkahub.ui.pages.backup.components.BackupProfileOption
+import me.rerere.rikkahub.ui.pages.backup.components.BackupProfileSelector
 import me.rerere.rikkahub.ui.pages.backup.components.RemoteBackupLayout
 import me.rerere.rikkahub.ui.pages.backup.components.RemoteBackupStatus
 import me.rerere.rikkahub.ui.pages.backup.components.backupContentItem
@@ -34,7 +37,9 @@ fun S3Tab(
     onShowRestartDialog: () -> Unit
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val s3Config = settings.s3Config
+    val profiles = settings.s3Configs
+    val s3Config = profiles.firstOrNull { it.id == settings.selectedS3ConfigId }
+        ?: profiles.firstOrNull()
     val backupItemsState by vm.s3BackupItems.collectAsStateWithLifecycle()
     val toaster = LocalToaster.current
     val context = LocalContext.current
@@ -42,9 +47,14 @@ fun S3Tab(
     var showBackupFiles by remember { mutableStateOf(false) }
     var restoringItemId by remember { mutableStateOf<String?>(null) }
     var isBackingUp by remember { mutableStateOf(false) }
+    if (s3Config == null) return
 
     fun updateS3Config(newConfig: S3Config) {
-        vm.updateSettings { it.copy(s3Config = newConfig) }
+        vm.updateS3Config(newConfig)
+    }
+
+    LaunchedEffect(s3Config.id) {
+        vm.loadS3BackupFileItems(s3Config)
     }
 
     RemoteBackupLayout(
@@ -52,7 +62,8 @@ fun S3Tab(
         onTestConnection = {
             scope.launch {
                 try {
-                    vm.testS3()
+                    vm.testS3(s3Config)
+                    vm.loadS3BackupFileItems(s3Config)
                     toaster.show(
                         context.getString(R.string.backup_page_connection_success),
                         type = ToastType.Success
@@ -74,8 +85,8 @@ fun S3Tab(
             scope.launch {
                 isBackingUp = true
                 runCatching {
-                    vm.backupToS3()
-                    vm.loadS3BackupFileItems()
+                    vm.backupToS3(s3Config)
+                    vm.loadS3BackupFileItems(s3Config)
                     toaster.show(
                         context.getString(R.string.backup_page_backup_success),
                         type = ToastType.Success
@@ -96,9 +107,22 @@ fun S3Tab(
             lastBackupTime = settings.backupReminderConfig.lastBackupTime,
             filesState = backupItemsState,
             onShowFiles = {
-                vm.loadS3BackupFileItems()
+                vm.loadS3BackupFileItems(s3Config)
                 showBackupFiles = true
             },
+        )
+
+        BackupProfileSelector(
+            profiles = profiles.map {
+                BackupProfileOption(
+                    id = it.id,
+                    name = it.name,
+                    summary = it.bucket.ifBlank { it.endpoint },
+                )
+            },
+            selectedId = s3Config.id,
+            onSelect = { vm.selectS3Config(it) },
+            onDelete = { vm.deleteS3Config(it) },
         )
 
         CardGroup {
@@ -113,7 +137,9 @@ fun S3Tab(
             ) { item ->
                 when (item) {
                     S3Config.BackupItem.DATABASE -> stringResource(R.string.backup_page_chat_records)
+                    S3Config.BackupItem.SETTINGS -> stringResource(R.string.backup_page_settings)
                     S3Config.BackupItem.FILES -> stringResource(R.string.backup_page_files)
+                    S3Config.BackupItem.WORKSPACE -> stringResource(R.string.backup_page_workspace)
                 }
             }
         }
@@ -128,12 +154,12 @@ fun S3Tab(
             onDelete = { item ->
                 scope.launch {
                     runCatching {
-                        vm.deleteS3BackupFile(item)
+                        vm.deleteS3BackupFile(s3Config, item)
                         toaster.show(
                             context.getString(R.string.backup_page_delete_success),
                             type = ToastType.Success
                         )
-                        vm.loadS3BackupFileItems()
+                        vm.loadS3BackupFileItems(s3Config)
                     }.onFailure { err ->
                         if (err is CancellationException) throw err
                         RedactedLog.w(TAG, "Delete S3 backup failed", err)
@@ -151,7 +177,7 @@ fun S3Tab(
                 scope.launch {
                     restoringItemId = item.displayName
                     runCatching {
-                        vm.restoreFromS3(item = item)
+                        vm.restoreFromS3(s3Config, item = item)
                         toaster.show(
                             context.getString(R.string.backup_page_restore_success),
                             type = ToastType.Success

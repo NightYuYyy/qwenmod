@@ -147,8 +147,13 @@ fun SettingSearchDetailPage(
                             onUpdateOptions = { save(it) }
                         )
 
-                        ProvideTextStyle(MaterialTheme.typography.labelMedium) {
-                            SearchService.getService(options).Description()
+                        val service = remember(options) {
+                            runCatching { SearchService.getService(options) }.getOrNull()
+                        }
+                        if (service != null) {
+                            ProvideTextStyle(MaterialTheme.typography.labelMedium) {
+                                service.Description()
+                            }
                         }
                     }
                 }
@@ -278,12 +283,19 @@ private fun SearchTestSection(
                             testing = true
                             result = null
                             scope.launch {
-                                val service = SearchService.getService(options)
-                                val params = JsonObject(
-                                    mapOf("query" to JsonPrimitive(query))
-                                )
-                                result = service.search(params, commonOptions, options)
-                                testing = false
+                                result = try {
+                                    val service = SearchService.getService(options)
+                                    val params = JsonObject(
+                                        mapOf("query" to JsonPrimitive(query))
+                                    )
+                                    service.search(params, commonOptions, options)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                } finally {
+                                    testing = false
+                                }
                             }
                         }
                     },

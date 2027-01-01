@@ -4,6 +4,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class S3Config(
+    val id: String = "",
+    val name: String = "",
     val endpoint: String = "",
     val accessKeyId: String = "",
     val secretAccessKey: String = "",
@@ -12,7 +14,7 @@ data class S3Config(
     val pathStyle: Boolean = true,
     val items: List<BackupItem> = listOf(
         BackupItem.DATABASE,
-        BackupItem.FILES
+        BackupItem.SETTINGS
     ),
 ) {
     val host: String
@@ -37,9 +39,17 @@ data class S3Config(
         }
     }
 
+    companion object {
+        const val LEGACY_ID = "s3-default"
+
+        fun defaultName(index: Int): String = "S3 $index"
+    }
+
     @Serializable
     enum class BackupItem {
         DATABASE,
+        SETTINGS,
         FILES,
+        WORKSPACE,
     }
 }

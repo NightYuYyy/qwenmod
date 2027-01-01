@@ -186,7 +186,14 @@
   <string name="avatar_url_hint">请输入图片链接</string>
   <string name="back">返回</string>
   <string name="backup_page_backing_up">备份中...</string>
+  <string name="backup_page_config">配置</string>
+  <string name="backup_page_add_config">添加备份配置</string>
+  <string name="backup_page_add_config_desc">选择要新增的备份方式，可以同时保存多套 WebDAV 或 S3 配置。</string>
+  <string name="backup_page_delete_config_title">删除配置</string>
+  <string name="backup_page_delete_config_message">确定删除「%1$s」吗？</string>
   <string name="backup_page_backup_items">备份项目</string>
+  <string name="backup_page_settings">软件设置</string>
+  <string name="backup_page_workspace">工作区</string>
   <string name="backup_page_backup_now">立即备份</string>
   <string name="backup_page_backup_success">备份成功</string>
   <string name="backup_page_chat_records">聊天记录</string>
@@ -1099,6 +1106,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="stats_page_launch_count">应用启动次数</string>
   <string name="stats_page_output_tokens">输出 Token</string>
   <string name="stats_page_title">统计</string>
+  <string name="stats_page_price_settings">价格设置</string>
   <string name="stats_page_total_conversations">总对话数</string>
   <string name="stats_page_total_messages">总消息数</string>
   <string name="stop">停止</string>
@@ -1989,6 +1997,15 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="quick_start_page_hidden_commands">隐藏指令速查</string>
   <string name="quick_start_page_copy">复制</string>
   <string name="quick_start_page_command_copied">已复制：%1$s</string>
+  <string name="quick_start_cmd_tools_all_title">开启全量工具</string>
+  <string name="quick_start_cmd_tools_all_desc">工具默认按需加载；发送 /tools all 后下一轮会一次性启用全部工具，也可以 /tools 服务器名 只启用某个 MCP 服务的全部工具。只对下一轮生效，不会改设置；在命令后直接跟问题可立即使用。</string>
+  <string name="quick_start_cmd_tools_all">/tools all</string>
+  <string name="quick_start_cmd_html_card_title">HTML 动画卡片</string>
+  <string name="quick_start_cmd_html_card_desc">让 AI 用 HTML/CSS/JS 写一段可交互动画或小游戏，代码块会自动渲染成卡片，支持按钮、滑块等互动，点右上角可全屏查看。需要保持「代码块自动预览」开启。</string>
+  <string name="quick_start_cmd_html_card">用 HTML 卡片做一个雨夜骑自行车的动画，加上按钮和速度滑块可以互动</string>
+  <string name="quick_start_cmd_structured_card_title">结构化卡片消息</string>
+  <string name="quick_start_cmd_structured_card_desc">让 AI 把天气、日程、设备状态或提醒做成原生卡片消息；需要先在 助手 → 本地工具 中开启「结构化卡片」。</string>
+  <string name="quick_start_cmd_structured_card">用卡片消息把今天的天气做成一张卡片</string>
   <string name="quick_start_cmd_skill_record_title">手机技能录制</string>
   <string name="quick_start_cmd_skill_record_desc">让 AI 开始录制后，在手机主屏按平时习惯演示一遍（点击 / 长按 / 输入），录完点通知栏「完成保存」。需要先开启 Phone Use 无障碍。</string>
   <string name="quick_start_cmd_skill_record">开始录制技能：每日签到</string>
@@ -2335,6 +2352,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="stats_page_unpriced_count">未定价 %d</string>
   <string name="chat_message_usage_cost">估算费用</string>
   <string name="chat_message_usage_unpriced">未定价</string>
+  <string name="chat_message_usage_cost_with_unpriced">%1$s + %2$s</string>
   <string name="chat_message_usage_mixed_currency">混合币种</string>
   <string name="chat_message_usage_normal_input">普通输入 token</string>
   <string name="chat_message_usage_cached_input">缓存输入 token</string>

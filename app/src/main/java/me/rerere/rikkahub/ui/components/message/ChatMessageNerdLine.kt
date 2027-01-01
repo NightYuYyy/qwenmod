@@ -134,13 +134,26 @@ fun ChatMessageNerdLine(
                     StatsItem(
                         icon = { StatsIcon(HugeIcons.Zap, stringResource(R.string.chat_message_usage_cost)) },
                         content = {
-                            Text(
-                                text = if (persistedUsage!!.unpricedCount > 0L) {
-                                    stringResource(R.string.chat_message_usage_unpriced)
-                                } else if (persistedUsage!!.currencyCount > 1L) {
-                                    stringResource(R.string.chat_message_usage_mixed_currency)
+                            val usage = persistedUsage!!
+                            val unpricedLabel = stringResource(R.string.chat_message_usage_unpriced)
+                            val mixedCurrenciesLabel = stringResource(R.string.chat_message_usage_mixed_currency)
+                            val pricedCount = usage.requestCount - usage.unpricedCount
+                            val priced = pricedCount.takeIf { it > 0L }?.let {
+                                if (usage.currencyCount > 1L) {
+                                    mixedCurrenciesLabel
                                 } else {
-                                    "${currencyPrefix(persistedUsage!!.costCurrency)}${formatCost(persistedUsage!!.costMicros)}"
+                                    "${currencyPrefix(usage.costCurrency)}${formatCost(usage.costMicros)}"
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    priced == null -> unpricedLabel
+                                    usage.unpricedCount > 0L -> stringResource(
+                                        R.string.chat_message_usage_cost_with_unpriced,
+                                        priced,
+                                        unpricedLabel,
+                                    )
+                                    else -> priced
                                 }
                             )
                         },
@@ -170,6 +183,7 @@ private fun UsageSheet(
 ) {
     val unpricedLabel = stringResource(R.string.chat_message_usage_unpriced)
     val mixedCurrenciesLabel = stringResource(R.string.chat_message_usage_mixed_currency)
+    val costWithUnpricedFormat = stringResource(R.string.chat_message_usage_cost_with_unpriced)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -217,6 +231,7 @@ private fun UsageSheet(
                             rows = costRows,
                             unpriced = unpricedLabel,
                             mixedCurrencies = mixedCurrenciesLabel,
+                            costWithUnpricedFormat = costWithUnpricedFormat,
                         ),
                     )
                     usageItem(R.string.chat_message_usage_input_price, formatRowsPrice(costRows.mapNotNull { it.inputPriceMicros }))
@@ -410,11 +425,30 @@ private fun currencyPrefix(currency: String?): String = when (currency) {
     else -> ""
 }
 
-private fun formatRowsCost(rows: List<UsageCostRow>, unpriced: String, mixedCurrencies: String): String {
-    if (rows.any { it.costMicros == null }) return unpriced
-    val currencies = rows.mapNotNull { it.costCurrency }.distinct()
-    if (currencies.size > 1) return mixedCurrencies
-    return currencyPrefix(currencies.singleOrNull()) + formatCost(rows.sumOf { it.costMicros ?: 0L })
+private fun formatRowsCost(
+    rows: List<UsageCostRow>,
+    unpriced: String,
+    mixedCurrencies: String,
+    costWithUnpricedFormat: String,
+): String {
+    val pricedRows = rows.filter { it.costMicros != null }
+    if (pricedRows.isEmpty()) return unpriced
+    val currencies = pricedRows.mapNotNull { it.costCurrency }.distinct()
+    val pricedText = if (currencies.size > 1) {
+        mixedCurrencies
+    } else {
+        var total = 0L
+        for (row in pricedRows) {
+            val cost = row.costMicros ?: continue
+            total = if (cost > Long.MAX_VALUE - total) Long.MAX_VALUE else total + cost
+        }
+        currencyPrefix(currencies.singleOrNull()) + formatCost(total)
+    }
+    return if (pricedRows.size < rows.size) {
+        costWithUnpricedFormat.format(pricedText, unpriced)
+    } else {
+        pricedText
+    }
 }
 
 private fun formatRowsPrice(values: List<Long>): String = values.distinct().joinToString(", ") { formatCost(it) }

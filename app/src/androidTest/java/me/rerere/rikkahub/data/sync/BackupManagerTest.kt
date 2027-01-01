@@ -134,7 +134,11 @@ class BackupManagerTest {
 
     private suspend fun createBackup(includeDatabase: Boolean, includeFiles: Boolean): File {
         val archive = File(directory, "backup-${System.nanoTime()}.zip")
-        manager.createBackup(archive, includeDatabase, includeFiles)
+        manager.createBackup(
+            archive,
+            includeDatabase = includeDatabase,
+            includeFiles = includeFiles,
+        )
         return archive
     }
 

@@ -186,7 +186,14 @@
   <string name="avatar_url_hint">Enter image URL</string>
   <string name="back">Back</string>
   <string name="backup_page_backing_up">Backing up...</string>
+  <string name="backup_page_config">Profile</string>
+  <string name="backup_page_add_config">Add Backup Profile</string>
+  <string name="backup_page_add_config_desc">Choose the type of backup profile to add. Multiple WebDAV or S3 profiles can be saved.</string>
+  <string name="backup_page_delete_config_title">Delete Profile</string>
+  <string name="backup_page_delete_config_message">Delete "%1$s"?</string>
   <string name="backup_page_backup_items">Backup Items</string>
+  <string name="backup_page_settings">App Settings</string>
+  <string name="backup_page_workspace">Workspace</string>
   <string name="backup_page_backup_now">Backup Now</string>
   <string name="backup_page_backup_success">Backup successful</string>
   <string name="backup_page_chat_records">Chat Records</string>
@@ -1128,6 +1135,7 @@
   <string name="stats_page_unpriced_count">Unpriced %d</string>
   <string name="chat_message_usage_cost">Estimated cost</string>
   <string name="chat_message_usage_unpriced">Unpriced</string>
+  <string name="chat_message_usage_cost_with_unpriced">%1$s + %2$s</string>
   <string name="chat_message_usage_mixed_currency">Mixed currencies</string>
   <string name="chat_message_usage_normal_input">Normal input tokens</string>
   <string name="chat_message_usage_cached_input">Cached input tokens</string>
@@ -1145,6 +1153,7 @@
   <string name="stats_page_launch_count">App Launch Count</string>
   <string name="stats_page_output_tokens">Output Tokens</string>
   <string name="stats_page_title">Statistics</string>
+  <string name="stats_page_price_settings">Pricing</string>
   <string name="stats_page_total_conversations">Total Conversations</string>
   <string name="stats_page_total_messages">Total Messages</string>
   <string name="stop">Stop</string>
@@ -2016,6 +2025,15 @@
   <string name="quick_start_page_hidden_commands">Hidden commands cheat sheet</string>
   <string name="quick_start_page_copy">Copy</string>
   <string name="quick_start_page_command_copied">Copied: %1$s</string>
+  <string name="quick_start_cmd_tools_all_title">Enable all tools</string>
+  <string name="quick_start_cmd_tools_all_desc">Tools load on demand by default. Send /tools all to enable every tool for the next turn, or /tools server-name to enable all tools of one MCP server. It only applies to the next turn and does not change settings; add your question after the command to use it immediately.</string>
+  <string name="quick_start_cmd_tools_all">/tools all</string>
+  <string name="quick_start_cmd_html_card_title">HTML animation card</string>
+  <string name="quick_start_cmd_html_card_desc">Ask the AI to build an interactive animation or mini game with HTML/CSS/JS. The code block is rendered as a card automatically with buttons and sliders, and can be opened full screen from the top-right corner. Keep “Auto preview code blocks” enabled.</string>
+  <string name="quick_start_cmd_html_card">Use an HTML card to make an interactive rainy-night bicycle animation with buttons and a speed slider</string>
+  <string name="quick_start_cmd_structured_card_title">Structured card message</string>
+  <string name="quick_start_cmd_structured_card_desc">Ask the AI to turn weather, schedules, device status or reminders into a native card message. Enable “Structured cards” in Assistant → Local tools first.</string>
+  <string name="quick_start_cmd_structured_card">Turn the weather today into a card message</string>
   <string name="quick_start_cmd_skill_record_title">Phone skill recording</string>
   <string name="quick_start_cmd_skill_record_desc">Ask the AI to start recording, then demonstrate the steps on your main screen (tap / long-press / type). Tap “Save” in the notification when done. Requires Phone Use accessibility.</string>
   <string name="quick_start_cmd_skill_record">Start recording a skill: morning check-in</string>

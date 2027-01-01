@@ -31,7 +31,7 @@ import me.rerere.rikkahub.data.files.MediaCreationFiles
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
-import java.time.LocalDateTime
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -48,32 +48,39 @@ class BackupManager(
     private val restoreMutex = Mutex()
 
     /**
-     * MOD: 新建一个空的备份包文件，调用方拿到后自己负责删除。WebDAV/S3 直接用文件名作远端名，列表按 `backup_` 前缀识别。
+     * MOD: 新建一个空的临时备份包文件，调用方拿到后自己负责删除；保存到本地或上传远端时使用 [backupFileName]。
      * 由调用方先建好再交给 [createBackup]，打包中途取消时调用方手里已经有这个文件，能在 finally 里删掉
      */
     fun newArchiveFile(): File {
-        val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-        return File.createTempFile("backup_${timestamp}_", ".zip", context.cacheDir)
+        return File.createTempFile("qwen_backup_", ".zip", context.cacheDir)
     }
 
     /** 把备份写进 [archive]；失败或取消时删掉它，不留半截的包 */
     suspend fun createBackup(
         archive: File,
         includeDatabase: Boolean,
-        includeFiles: Boolean
+        includeFiles: Boolean,
+        includeSettings: Boolean = true,
+        includeWorkspace: Boolean = false,
     ) = withContext(Dispatchers.IO) {
+        require(includeDatabase || includeSettings || includeFiles || includeWorkspace) {
+            "No backup items selected"
+        }
         val staging = Files.createTempDirectory(context.cacheDir.toPath(), "backup-").toFile()
         try {
             val settings = settingsStore.awaitLoaded()
             ZipOutputStream(FileOutputStream(archive)).use { zip ->
-                zip.putNextEntry(ZipEntry("settings.json"))
-                val settingsJson = json.encodeSettings(settings, settingsStore.launchCountFlow.first())
-                zip.write(settingsJson.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-                // 偏好要在设置之后读：旧配置迁移先写偏好再清掉设置里的旧字段，反过来读可能两边都没有
-                zip.putNextEntry(ZipEntry(MCP_PREFERENCES_ENTRY))
-                zip.write(json.encodeToString(mcpToolCatalog.snapshot()).toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
+                if (includeSettings) {
+                    zip.putNextEntry(ZipEntry("settings.json"))
+                    val settingsJson = json.encodeSettings(settings, settingsStore.launchCountFlow.first())
+                    zip.write(settingsJson.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                    // 偏好要在设置之后读：旧配置迁移先写偏好再清掉设置里的旧字段，反过来读可能两边都没有
+                    zip.putNextEntry(ZipEntry(MCP_PREFERENCES_ENTRY))
+                    zip.write(json.encodeToString(mcpToolCatalog.snapshot()).toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                    addSharedPreferences(zip)
+                }
                 if (includeDatabase) {
                     val snapshot = File(staging, SQLiteConfiguration.DATABASE_NAME)
                     createDatabaseSnapshot(snapshot)
@@ -100,6 +107,10 @@ class BackupManager(
                             addFile(zip, file, "$folder/$relative")
                         }
                     }
+                    addNutritionLedger(zip)
+                }
+                if (includeWorkspace) {
+                    addWorkspaceFiles(zip)
                 }
             }
         } catch (e: Throwable) {
@@ -110,7 +121,85 @@ class BackupManager(
         }
     }
 
-    suspend fun stageRestore(archive: File, includeDatabase: Boolean, includeFiles: Boolean) =
+    private fun addSharedPreferences(zip: ZipOutputStream) {
+        val directory = sharedPrefsDir()
+        for (name in SharedPreferencesBackup.NAMES) {
+            val file = File(directory, "$name.xml")
+            // 先 flush 再看文件是否存在：刚 apply() 还没落盘的 SharedPreferences 也要纳入备份
+            flushSharedPreferences(name)
+            if (file.isFile) {
+                addFile(zip, file, "${SharedPreferencesBackup.ENTRY_PREFIX}$name.xml")
+            }
+        }
+    }
+
+    private fun flushSharedPreferences(name: String) {
+        val liveDirectory = runCatching {
+            File(context.applicationInfo.dataDir, SharedPreferencesBackup.DIRECTORY).canonicalFile
+        }.getOrNull() ?: return
+        if (liveDirectory != sharedPrefsDir().canonicalFile) return
+        runCatching {
+            val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+            // 只有文件且没有内存数据时不要 commit，避免凭空创建空的偏好文件
+            if (prefs.all.isNotEmpty()) prefs.edit().commit()
+        }.onFailure { Log.w(TAG, "Failed to flush shared preferences: $name", it) }
+    }
+
+    private fun addNutritionLedger(zip: ZipOutputStream) {
+        val ledger = File(context.filesDir, NUTRITION_LEDGER_ENTRY)
+        if (ledger.isFile) addFile(zip, ledger, NUTRITION_LEDGER_ENTRY)
+    }
+
+    private suspend fun addWorkspaceFiles(zip: ZipOutputStream) {
+        val workspacesRoot = File(context.filesDir, WORKSPACES_FOLDER)
+        val workspaceDirs = workspacesRoot.listFiles()
+            ?.filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        for (workspaceDir in workspaceDirs) {
+            currentCoroutineContext().ensureActive()
+            val filesDir = File(workspaceDir, WORKSPACE_FILES_FOLDER)
+            if (!filesDir.isDirectory || Files.isSymbolicLink(filesDir.toPath())) continue
+            val id = workspaceDir.name
+            if (!isValidWorkspaceSegment(id)) continue
+            addWorkspaceDirectory(
+                zip = zip,
+                directory = filesDir,
+                workspaceRoot = workspacesRoot,
+                archiveDirectory = "$WORKSPACES_FOLDER/$id/$WORKSPACE_FILES_FOLDER",
+            )
+        }
+    }
+
+    private suspend fun addWorkspaceDirectory(
+        zip: ZipOutputStream,
+        directory: File,
+        workspaceRoot: File,
+        archiveDirectory: String,
+    ) {
+        zip.putNextEntry(ZipEntry("$archiveDirectory/"))
+        zip.closeEntry()
+        val children = directory.listFiles()?.sortedBy { it.name } ?: return
+        for (child in children) {
+            currentCoroutineContext().ensureActive()
+            if (Files.isSymbolicLink(child.toPath())) continue
+            val relative = child.relativeTo(workspaceRoot).invariantSeparatorsPath
+            PendingRestore.resolveInside(workspaceRoot, relative)
+            val archivePath = "$archiveDirectory/${child.name}"
+            when {
+                child.isDirectory -> addWorkspaceDirectory(zip, child, workspaceRoot, archivePath)
+                child.isFile -> addFile(zip, child, archivePath)
+            }
+        }
+    }
+
+    suspend fun stageRestore(
+        archive: File,
+        includeDatabase: Boolean,
+        includeFiles: Boolean,
+        includeSettings: Boolean = true,
+        includeWorkspace: Boolean = false,
+    ) =
         withContext(Dispatchers.IO) {
             restoreMutex.withLock {
                 val restore = pendingRestore(context)
@@ -125,17 +214,37 @@ class BackupManager(
                     ZipFile(archive).use { zip ->
                         for (entry in zip.entries()) {
                             currentCoroutineContext().ensureActive()
-                            if (entry.isDirectory) continue
+                            if (entry.isDirectory) {
+                                if (includeWorkspace && isWorkspaceDirectoryEntry(entry.name)) {
+                                    val directory = PendingRestore.resolveInside(
+                                        File(payload, "files"),
+                                        entry.name.trimEnd('/')
+                                    )
+                                    check(directory.isDirectory || directory.mkdirs()) {
+                                        "Cannot create backup staging directory"
+                                    }
+                                    restoredEntries++
+                                }
+                                continue
+                            }
                             val target = when (entry.name) {
-                                "settings.json" -> File(staging, "settings.json")
-                                MCP_PREFERENCES_ENTRY -> archivedPreferences
+                                "settings.json" -> if (includeSettings) File(staging, "settings.json") else null
+                                MCP_PREFERENCES_ENTRY -> if (includeSettings) archivedPreferences else null
                                 DatabaseBackup.ARCHIVE_DATABASE -> if (includeDatabase) stagedDatabase else null
                                 DatabaseBackup.WAL -> if (includeDatabase) stagedWal else null
                                 DatabaseBackup.SHM -> null // Rebuilt by SQLite; never restore shared-memory state.
-                                else -> if (includeFiles && isAttachment(entry.name)) {
-                                    PendingRestore.resolveInside(File(payload, "files"), entry.name)
-                                } else {
-                                    null
+                                else -> when {
+                                    entry.name.startsWith(SharedPreferencesBackup.ENTRY_PREFIX) ->
+                                        if (includeSettings && isSharedPreferenceEntry(entry.name)) {
+                                            File(payload, entry.name)
+                                        } else {
+                                            null
+                                        }
+                                    includeWorkspace && isWorkspaceFileEntry(entry.name) ->
+                                        PendingRestore.resolveInside(File(payload, "files"), entry.name)
+                                    includeFiles && isAttachment(entry.name) ->
+                                        PendingRestore.resolveInside(File(payload, "files"), entry.name)
+                                    else -> null
                                 }
                             } ?: continue
                             require(seen.add(entry.name)) { "Duplicate backup entry: ${entry.name}" }
@@ -228,6 +337,7 @@ class BackupManager(
     }
 
     private fun isAttachment(name: String): Boolean {
+        if (name == NUTRITION_LEDGER_ENTRY) return true
         val folder = name.substringBefore('/')
         if (folder !in ATTACHMENT_FOLDERS || '/' !in name) return false
         val relative = name.substringAfter('/')
@@ -235,6 +345,36 @@ class BackupManager(
         require(folder in NESTED_ATTACHMENT_FOLDERS || '/' !in relative) { "Invalid backup attachment: $name" }
         return true
     }
+
+    private fun isSharedPreferenceEntry(name: String): Boolean =
+        SharedPreferencesBackup.ENTRIES.any { name == "${SharedPreferencesBackup.ENTRY_PREFIX}$it" }
+
+    private fun isWorkspaceFileEntry(name: String): Boolean {
+        val parts = name.split('/')
+        return parts.size >= 4 &&
+            parts[0] == WORKSPACES_FOLDER &&
+            isValidWorkspaceSegment(parts[1]) &&
+            parts[2] == WORKSPACE_FILES_FOLDER &&
+            parts.drop(3).all(::isValidWorkspaceSegment)
+    }
+
+    private fun isWorkspaceDirectoryEntry(name: String): Boolean {
+        if (!name.endsWith("/")) return false
+        val parts = name.trimEnd('/').split('/')
+        return parts.size >= 3 &&
+            parts[0] == WORKSPACES_FOLDER &&
+            isValidWorkspaceSegment(parts[1]) &&
+            parts[2] == WORKSPACE_FILES_FOLDER &&
+            parts.drop(3).all(::isValidWorkspaceSegment)
+    }
+
+    private fun isValidWorkspaceSegment(segment: String): Boolean =
+        segment.isNotBlank() && segment != "." && segment != ".."
+
+    private fun sharedPrefsDir() = File(
+        requireNotNull(context.filesDir.parentFile) { "Files directory has no parent" },
+        SharedPreferencesBackup.DIRECTORY,
+    )
 
     private fun addFile(zip: ZipOutputStream, file: File, name: String) {
         zip.putNextEntry(ZipEntry(name))
@@ -245,7 +385,37 @@ class BackupManager(
     companion object {
         private const val TAG = "BackupManager"
 
+        private val BACKUP_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd")
+        private val BACKUP_FILE_NAME_REGEX = Regex("""^(?:backup_.*|qwen\d{8}[a-d]{0,4})\.zip$""")
+
+        /**
+         * MOD: 备份文件名格式：qwen + 日期（yyyyMMdd）+ 内容标记 a/b/c/d。
+         * 聊天记录=a，软件设置=b，文件=c，工作区=d，例如 qwen20270101abcd.zip。
+         */
+        fun backupFileName(
+            includeDatabase: Boolean,
+            includeSettings: Boolean,
+            includeFiles: Boolean,
+            includeWorkspace: Boolean,
+            date: LocalDate = LocalDate.now(),
+        ): String {
+            val flags = buildString {
+                if (includeDatabase) append('a')
+                if (includeSettings) append('b')
+                if (includeFiles) append('c')
+                if (includeWorkspace) append('d')
+            }
+            require(flags.isNotEmpty()) { "No backup items selected" }
+            return "qwen${date.format(BACKUP_DATE_FORMATTER)}$flags.zip"
+        }
+
+        /** 远端备份列表识别新旧两种命名：新格式 qwen日期+abcd，旧备份 backup_* 继续显示。 */
+        fun isBackupFileName(name: String): Boolean = BACKUP_FILE_NAME_REGEX.matches(name)
+
         private const val MCP_PREFERENCES_ENTRY = "${McpToolCatalog.DIRECTORY}/${McpToolCatalog.FILE_NAME}"
+        private const val NUTRITION_LEDGER_ENTRY = "nutrition_health/ledger.json"
+        private const val WORKSPACES_FOLDER = "workspaces"
+        private const val WORKSPACE_FILES_FOLDER = "files"
 
         private val ATTACHMENT_FOLDERS =
             listOf(FileFolders.UPLOAD, FileFolders.SKILLS, FileFolders.FONTS, FileFolders.MEDIA_CREATION)
@@ -269,6 +439,10 @@ class BackupManager(
             root = File(context.noBackupFilesDir, "backup-restore"),
             databaseFile = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME),
             filesDir = context.filesDir,
+            sharedPrefsDir = File(
+                requireNotNull(context.filesDir.parentFile) { "Files directory has no parent" },
+                SharedPreferencesBackup.DIRECTORY,
+            ),
         )
 
         /** Must finish before Koin, Room, SettingsStore or any background consumers are initialized. */

@@ -30,6 +30,7 @@ import me.rerere.hugeicons.stroke.FileExport
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.WebDavConfig
+import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.importer.DeepSeekImportResult
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.context.LocalToaster
@@ -38,8 +39,6 @@ import me.rerere.rikkahub.ui.pages.backup.LocalBackupTask
 import me.rerere.rikkahub.ui.pages.backup.LocalImportSource
 import me.rerere.rikkahub.ui.pages.backup.components.BackupActionIcon
 import me.rerere.rikkahub.ui.pages.backup.components.backupContentItem
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 
 @Composable
 fun ImportExportTab(
@@ -126,15 +125,22 @@ fun ImportExportTab(
             ) { item ->
                 when (item) {
                     WebDavConfig.BackupItem.DATABASE -> stringResource(R.string.backup_page_chat_records)
+                    WebDavConfig.BackupItem.SETTINGS -> stringResource(R.string.backup_page_settings)
                     WebDavConfig.BackupItem.FILES -> stringResource(R.string.backup_page_files)
+                    WebDavConfig.BackupItem.WORKSPACE -> stringResource(R.string.backup_page_workspace)
                 }
             }
             item(
                 onClick = if (!isBusy) {
                     {
-                        val timestamp = LocalDateTime.now()
-                            .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-                        createDocumentLauncher.launch("rikkahub_backup_$timestamp.zip")
+                        createDocumentLauncher.launch(
+                            BackupManager.backupFileName(
+                                includeDatabase = WebDavConfig.BackupItem.DATABASE in selectedBackupItems,
+                                includeSettings = WebDavConfig.BackupItem.SETTINGS in selectedBackupItems,
+                                includeFiles = WebDavConfig.BackupItem.FILES in selectedBackupItems,
+                                includeWorkspace = WebDavConfig.BackupItem.WORKSPACE in selectedBackupItems,
+                            )
+                        )
                     }
                 } else null,
                 headlineContent = { Text(stringResource(R.string.backup_page_local_backup_export)) },

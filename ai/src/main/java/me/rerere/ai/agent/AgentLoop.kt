@@ -205,7 +205,9 @@ internal class AgentLoop(
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
         val stepStart = base.copy(usage = null, generationTimeMs = null, streamInterrupted = false)
         var latest = stepStart
-        var lastPreview: UIMessage? = null
+        // 断流收尾时交给 finishStep 的原始内容（带本步统计）；预览是它经过 visualTransforms 后的结果，
+        // 不能拿预览再跑一遍 finishStep，否则非幂等正则会被应用两次
+        var lastRaw: UIMessage? = null
         var meaningfulContentObserved = false
         var recoverableTerminalObserved = false
         val retry = request.retry.copy(retryOn = {
@@ -216,7 +218,7 @@ internal class AgentLoop(
         suspend fun emitInterruption() {
             // 有些 OpenAI 兼容中转把思考内容放在 reasoning_details 元数据里，此时 reasoning 文本为空，
             // meaningfulContentObserved 可能仍是 false，但界面上已经留下了“思考了 X 秒”这条消息。
-            val partial = lastPreview ?: latest
+            val partial = lastRaw ?: latest
             val hasPreviewParts = partial.parts.size > base.parts.size
             if ((!meaningfulContentObserved && !hasPreviewParts) || recoverableTerminalObserved || interruptionEmitted) return
             val cleaned = partial.copy(
@@ -250,10 +252,9 @@ internal class AgentLoop(
                                     latest = attempt
                                     if (chunk.isMeaningfulAssistantContent()) meaningfulContentObserved = true
                                     if (chunk is StreamChunk.Finish) recoverableTerminalObserved = true
-                                    lastPreview = preview(
-                                        attempt.withStepStats(base, mark.elapsedNow()),
-                                        newPartsFrom = base.parts.size,
-                                    )
+                                    val raw = attempt.withStepStats(base, mark.elapsedNow())
+                                    lastRaw = raw
+                                    preview(raw, newPartsFrom = base.parts.size)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Throwable) {
@@ -317,6 +318,7 @@ internal class AgentLoop(
                     annotations = result.message.annotations.ifEmpty { base.annotations },
                     modelId = params.model.id,
                     usage = result.usage,
+                    streamInterrupted = false,
                 ).guardOutputLimit(
                     result.finishReason,
                     base.parts.size

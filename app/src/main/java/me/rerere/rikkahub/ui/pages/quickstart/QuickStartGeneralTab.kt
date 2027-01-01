@@ -204,6 +204,24 @@ internal fun QuickStartGeneralTab(vm: QuickStartVM) {
         // MOD r15: 需要“对 AI 说”才会触发的玩法速查；点右侧「复制」直接抄走近义词句
         CardGroup(title = { Text(stringResource(R.string.quick_start_page_hidden_commands)) }) {
             commandItem(
+                title = R.string.quick_start_cmd_tools_all_title,
+                description = R.string.quick_start_cmd_tools_all_desc,
+                command = R.string.quick_start_cmd_tools_all,
+                onCopy = copyCommand,
+            )
+            commandItem(
+                title = R.string.quick_start_cmd_html_card_title,
+                description = R.string.quick_start_cmd_html_card_desc,
+                command = R.string.quick_start_cmd_html_card,
+                onCopy = copyCommand,
+            )
+            commandItem(
+                title = R.string.quick_start_cmd_structured_card_title,
+                description = R.string.quick_start_cmd_structured_card_desc,
+                command = R.string.quick_start_cmd_structured_card,
+                onCopy = copyCommand,
+            )
+            commandItem(
                 title = R.string.quick_start_cmd_skill_record_title,
                 description = R.string.quick_start_cmd_skill_record_desc,
                 command = R.string.quick_start_cmd_skill_record,

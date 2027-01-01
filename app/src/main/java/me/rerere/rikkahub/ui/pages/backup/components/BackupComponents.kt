@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
@@ -26,9 +27,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.FloatingToolbarDefaults.floatingToolbarVerticalNestedScroll
@@ -37,14 +41,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,13 +60,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Clock01
 import me.rerere.hugeicons.stroke.CloudDownload
 import me.rerere.hugeicons.stroke.CloudUpload
 import me.rerere.hugeicons.stroke.Connect
+import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.FileZip
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.rikkahub.R
@@ -67,7 +78,6 @@ import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
 import me.rerere.rikkahub.ui.components.ui.CardGroupScope
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
-import me.rerere.rikkahub.ui.components.ui.ConnectedMultiChoiceButtons
 import me.rerere.rikkahub.ui.components.ui.cardGroupItemShape
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.UiState
@@ -102,18 +112,170 @@ internal fun <T> CardGroupScope.backupContentItem(
 ) = formItem(
     headlineContent = { Text(stringResource(R.string.backup_page_backup_items)) },
 ) {
-    ConnectedMultiChoiceButtons(
-        options = options,
-        selected = selected,
-        onToggle = { option, checked ->
-            onChange(if (checked) selected + option else selected - option)
-        },
-    ) { option, isSelected ->
-        ConnectedChoiceLabel(
-            text = label(option),
-            selected = isSelected,
-            icon = HugeIcons.Tick01,
-        )
+    // 四项按两行两列铺开，避免四项挤在一行时文字被截断
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.chunked(2).forEach { rowOptions ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowOptions.forEach { option ->
+                    val isSelected = option in selected
+                    ToggleButton(
+                        checked = isSelected,
+                        onCheckedChange = { checked ->
+                            val updated = if (checked) selected + option else selected - option
+                            if (updated.isNotEmpty()) onChange(updated)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        ConnectedChoiceLabel(
+                            text = label(option),
+                            selected = isSelected,
+                            icon = HugeIcons.Tick01,
+                        )
+                    }
+                }
+                if (rowOptions.size < 2) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+internal data class BackupProfileOption(
+    val id: String,
+    val name: String,
+    val summary: String,
+)
+
+// 多套远程备份配置的切换器，点击当前配置展开列表，可切换或删除
+@Composable
+internal fun BackupProfileSelector(
+    profiles: List<BackupProfileOption>,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val selected = profiles.firstOrNull { it.id == selectedId } ?: profiles.firstOrNull() ?: return
+    var expanded by remember { mutableStateOf(false) }
+    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
+
+    CardGroup {
+        formItem(
+            headlineContent = { Text(stringResource(R.string.backup_page_config)) },
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = selected.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (selected.summary.isNotBlank()) {
+                            Text(
+                                text = selected.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Icon(HugeIcons.ArrowDown01, contentDescription = null)
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                ) {
+                    profiles.forEach { profile ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(profile.name)
+                                    if (profile.summary.isNotBlank()) {
+                                        Text(
+                                            text = profile.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            },
+                            leadingIcon = {
+                                if (profile.id == selected.id) {
+                                    Icon(HugeIcons.Tick01, contentDescription = null)
+                                }
+                            },
+                            trailingIcon = if (profiles.size > 1) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            expanded = false
+                                            pendingDeleteId = profile.id
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = HugeIcons.Delete01,
+                                            contentDescription = stringResource(R.string.delete),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelect(profile.id)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDeleteId?.let { id ->
+        val profile = profiles.firstOrNull { it.id == id }
+        if (profile != null) {
+            AlertDialog(
+                onDismissRequest = { pendingDeleteId = null },
+                title = { Text(stringResource(R.string.backup_page_delete_config_title)) },
+                text = {
+                    Text(stringResource(R.string.backup_page_delete_config_message, profile.name))
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingDeleteId = null
+                            onDelete(id)
+                        },
+                    ) {
+                        Text(stringResource(R.string.delete))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteId = null }) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
     }
 }
 

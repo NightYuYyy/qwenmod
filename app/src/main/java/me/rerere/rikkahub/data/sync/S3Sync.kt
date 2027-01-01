@@ -30,15 +30,27 @@ class S3Sync(
     }
 
     suspend fun backupToS3(config: S3Config) = withContext(Dispatchers.IO) {
+        val includeDatabase = S3Config.BackupItem.DATABASE in config.items
+        val includeSettings = S3Config.BackupItem.SETTINGS in config.items
+        val includeFiles = S3Config.BackupItem.FILES in config.items
+        val includeWorkspace = S3Config.BackupItem.WORKSPACE in config.items
+        val fileName = BackupManager.backupFileName(
+            includeDatabase = includeDatabase,
+            includeSettings = includeSettings,
+            includeFiles = includeFiles,
+            includeWorkspace = includeWorkspace,
+        )
         val file = backupManager.newArchiveFile()
         try {
             backupManager.createBackup(
                 archive = file,
-                includeDatabase = S3Config.BackupItem.DATABASE in config.items,
-                includeFiles = S3Config.BackupItem.FILES in config.items,
+                includeDatabase = includeDatabase,
+                includeSettings = includeSettings,
+                includeFiles = includeFiles,
+                includeWorkspace = includeWorkspace,
             )
             val client = getS3Client(config)
-            val key = "rikkahub_backups/${file.name}"
+            val key = "rikkahub_backups/$fileName"
 
             client.putObject(
                 key = key,
@@ -46,7 +58,7 @@ class S3Sync(
                 contentType = "application/zip"
             ).getOrThrow()
 
-            Log.i(TAG, "backupToS3: Uploaded ${file.name} (${file.length().fileSizeToString()})")
+            Log.i(TAG, "backupToS3: Uploaded $fileName (${file.length().fileSizeToString()})")
         } finally {
             // Clean up temp file
             file.delete()
@@ -61,7 +73,10 @@ class S3Sync(
         ).getOrThrow()
 
         result.objects
-            .filter { it.key.startsWith("rikkahub_backups/backup_") && it.key.endsWith(".zip") }
+            .filter {
+                it.key.startsWith("rikkahub_backups/") &&
+                    BackupManager.isBackupFileName(it.key.substringAfterLast('/'))
+            }
             .map { obj ->
                 S3BackupItem(
                     key = obj.key,
@@ -104,7 +119,9 @@ class S3Sync(
     private suspend fun restoreFromBackupFile(backupFile: File, config: S3Config) = backupManager.stageRestore(
         archive = backupFile,
         includeDatabase = S3Config.BackupItem.DATABASE in config.items,
+        includeSettings = S3Config.BackupItem.SETTINGS in config.items,
         includeFiles = S3Config.BackupItem.FILES in config.items,
+        includeWorkspace = S3Config.BackupItem.WORKSPACE in config.items,
     )
 }
 

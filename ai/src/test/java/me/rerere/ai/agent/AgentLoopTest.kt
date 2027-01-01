@@ -665,6 +665,38 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `stream interruption finishes raw content instead of re-transforming preview`() = runTest {
+        val transformHooks = object : AgentHooks by hooks {
+            override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) = message.copy(
+                parts = message.parts.mapIndexed { index, part ->
+                    if (index >= newPartsFrom && part is UIMessagePart.Text) part.copy(text = part.text + "!") else part
+                }
+            )
+
+            override suspend fun finishStep(message: UIMessage, newPartsFrom: Int) = message.copy(
+                parts = message.parts.mapIndexed { index, part ->
+                    if (index >= newPartsFrom && part is UIMessagePart.Text) part.copy(text = part.text + "!") else part
+                }
+            )
+        }
+        provider.stream {
+            text("partial")
+            throw IOException("connection reset")
+        }
+
+        val events = mutableListOf<AgentEvent>()
+        val error = runCatching {
+            runAgent(request(), transformHooks).collect { events += it }
+        }.exceptionOrNull()
+
+        assertTrue(error is IOException)
+        val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
+        // 预览已经带过一次后缀，收尾只能对原始内容再处理一次，不能变成 partial!!
+        assertEquals(listOf("partial!"), interrupted.texts())
+        assertTrue(interrupted.streamInterrupted)
+    }
+
+    @Test
     fun `partial reasoning blocks retries and marks the stream interrupted`() = runTest {
         provider.stream {
             emit(StreamChunk.ReasoningStart("reasoning"))
