@@ -47,6 +47,10 @@ data class UsagePoint(
     val promptTokens: Long,
     val completionTokens: Long,
     val cachedTokens: Long,
+    val costMicros: Long = 0,
+    val unpricedCount: Long = 0,
+    val costCurrency: String? = null,
+    val currencyCount: Long = 0,
 ) {
     val totalTokens get() = promptTokens + completionTokens
 }
@@ -55,6 +59,10 @@ data class ModelUsageItem(
     // 模型已被删除且没有名称快照时为空
     val name: String?,
     val totalTokens: Long,
+    val costMicros: Long = 0,
+    val unpricedCount: Long = 0,
+    val costCurrency: String? = null,
+    val currencyCount: Long = 0,
 )
 
 data class UsageStats(
@@ -148,6 +156,10 @@ class StatsVM(
                 ModelUsageItem(
                     name = model?.displayName?.ifBlank { null } ?: model?.modelId ?: usage.modelName,
                     totalTokens = usage.promptTokens + usage.completionTokens,
+                    costMicros = usage.costMicros,
+                    unpricedCount = usage.unpricedCount,
+                    costCurrency = usage.costCurrency,
+                    currencyCount = usage.currencyCount,
                 )
             }
             _usage.value = UsageStats(
@@ -188,5 +200,9 @@ class StatsVM(
         promptTokens = this?.promptTokens ?: 0,
         completionTokens = this?.completionTokens ?: 0,
         cachedTokens = this?.cachedTokens ?: 0,
+        costMicros = this?.costMicros ?: 0,
+        unpricedCount = this?.unpricedCount ?: 0,
+        costCurrency = this?.costCurrency,
+        currencyCount = this?.currencyCount ?: 0,
     )
 }

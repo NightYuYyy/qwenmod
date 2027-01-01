@@ -34,10 +34,25 @@ data class UsageRecordEntity(
     val assistantId: String?,
     @ColumnInfo("conversation_id")
     val conversationId: String?,
+    @ColumnInfo("message_id")
+    val messageId: String? = null,
     @ColumnInfo("prompt_tokens")
     val promptTokens: Int,
     @ColumnInfo("completion_tokens")
     val completionTokens: Int,
     @ColumnInfo("cached_tokens")
     val cachedTokens: Int,
+    /** Null explicitly means that no price was configured when the request ran. */
+    @ColumnInfo("cost_micros")
+    val costMicros: Long? = null,
+    @ColumnInfo("cost_currency")
+    val costCurrency: String? = null,
+    @ColumnInfo("input_price_micros")
+    val inputPriceMicros: Long? = null,
+    @ColumnInfo("cached_price_micros")
+    val cachedPriceMicros: Long? = null,
+    @ColumnInfo("output_price_micros")
+    val outputPriceMicros: Long? = null,
+    @ColumnInfo("price_multiplier_micros")
+    val priceMultiplierMicros: Long? = null,
 )

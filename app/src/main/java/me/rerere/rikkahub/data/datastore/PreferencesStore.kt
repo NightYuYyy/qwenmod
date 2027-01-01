@@ -141,6 +141,7 @@ class SettingsStore internal constructor(
 
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
+        val TOKEN_PRICINGS = stringPreferencesKey("token_pricings")
 
         // 助手
         val SELECT_ASSISTANT = stringPreferencesKey("select_assistant")

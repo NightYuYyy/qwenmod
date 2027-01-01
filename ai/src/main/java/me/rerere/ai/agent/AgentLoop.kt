@@ -33,6 +33,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlin.uuid.Uuid
 
 // 输出为空的工具会被当成没执行过，之后每一步都会再执行一次，所以换成占位文本
 private const val EMPTY_TOOL_OUTPUT = "(no output)"
@@ -130,6 +131,14 @@ internal class AgentLoop(
         return updated.getTools().filter { it.isPending }.mapTo(LinkedHashSet()) { it.toolCallId }
     }
 
+    // 首步可能先写入插话或通知，必须和用量流水使用同一个消息 id。
+    private fun newReply(modelId: Uuid? = null) = UIMessage(
+        id = request.messageId ?: Uuid.random(),
+        role = MessageRole.ASSISTANT,
+        parts = emptyList(),
+        modelId = modelId,
+    )
+
     /** 返回 true 表示本次模型请求被用户插话打断，需要带着插话立刻重新请求 */
     private suspend fun generateStep(): Boolean {
         var recoveryAttempts = 0
@@ -141,11 +150,7 @@ internal class AgentLoop(
             stepTools = if (forceFinalAnswer) emptyList() else request.tools()
             val params = step.params.copy(tools = stepTools)
             // 只带着追加内容创建的消息还没有模型 id
-            val base = current?.let { it.copy(modelId = it.modelId ?: params.model.id) } ?: UIMessage(
-                role = MessageRole.ASSISTANT,
-                parts = emptyList(),
-                modelId = params.model.id,
-            )
+            val base = current?.let { it.copy(modelId = it.modelId ?: params.model.id) } ?: newReply(params.model.id)
             // MOD r18: prepareStep 可能挂起；若期间刚插入插话，不白跑一次模型请求，直接进入下一步消费。
             if (hooks.hasPendingInput()) return true
             val (generated, interrupted) = if (request.stream) {
@@ -187,7 +192,7 @@ internal class AgentLoop(
         if (!force && current != null && !current.parts.lastOrNull().isModelsTurn()) return
         val parts = hooks.pendingParts()
         if (parts.isEmpty()) return
-        val base = current ?: UIMessage(role = MessageRole.ASSISTANT, parts = emptyList())
+        val base = current ?: newReply()
         update(base.copy(parts = base.parts + parts))
     }
 

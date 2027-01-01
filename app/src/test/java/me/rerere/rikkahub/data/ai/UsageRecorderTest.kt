@@ -1,8 +1,12 @@
 package me.rerere.rikkahub.data.ai
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.TestScope
@@ -15,16 +19,20 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.data.datastore.TokenPricing
 import me.rerere.rikkahub.data.db.dao.DayCount
 import me.rerere.rikkahub.data.db.dao.ModelUsage
 import me.rerere.rikkahub.data.db.dao.SourceUsage
 import me.rerere.rikkahub.data.db.dao.UsageBucket
+import me.rerere.rikkahub.data.db.dao.UsageCostRow
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
 import me.rerere.rikkahub.data.db.dao.UsageTotals
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import kotlin.uuid.Uuid
 
 class UsageRecorderTest {
@@ -88,6 +96,126 @@ class UsageRecorderTest {
     }
 
     @Test
+    fun `failure after partial text records the original price and usage once`() = runTest {
+        val id = Uuid.random()
+        var pricing = TokenPricing(
+            providerId = setting.id.toString(),
+            modelId = model.id.toString(),
+            inputPriceMicrosPerMillion = 1_000_000,
+            outputPriceMicrosPerMillion = 2_000_000,
+            currency = "USD",
+        )
+        val recorder = UsageRecorder(dao, this, pricingProvider = { listOf(pricing) })
+        val failure = IOException("connection reset")
+        val usage = StreamChunk.Usage(TokenUsage(promptTokens = 10, completionTokens = 2))
+        val provider = FakeProvider(chunks = flow {
+            emit(StreamChunk.TextStart("answer"))
+            emit(StreamChunk.TextDelta("answer", "partial"))
+            pricing = pricing.copy(currency = "CNY", outputPriceMicrosPerMillion = 5_000_000)
+            emit(usage)
+            emit(usage)
+            throw failure
+        })
+
+        val stream = recorder.wrap(provider, tag.copy(messageId = id)).streamText(setting, emptyList(), params)
+        assertSame(failure, runCatching { stream.toList() }.exceptionOrNull())
+        testScheduler.advanceUntilIdle()
+
+        val record = dao.records.single()
+        assertEquals(id.toString(), record.messageId)
+        assertEquals(10, record.promptTokens)
+        assertEquals(2, record.completionTokens)
+        assertEquals("USD", record.costCurrency)
+        assertEquals(2_000_000L, record.outputPriceMicros)
+        assertEquals(14L, record.costMicros)
+    }
+
+    @Test
+    fun `stream keeps the start price after settings change`() = runTest {
+        var pricing = TokenPricing(
+            providerId = setting.id.toString(),
+            modelId = model.id.toString(),
+            inputPriceMicrosPerMillion = 1_000_000,
+            outputPriceMicrosPerMillion = 2_000_000,
+        )
+        val recorder = UsageRecorder(dao, this, pricingProvider = { listOf(pricing) })
+        val stream = recorder.wrap(FakeProvider(chunks = flowOf(
+            StreamChunk.Usage(TokenUsage(promptTokens = 1_000_000)),
+        )), tag).streamText(setting, emptyList(), params)
+
+        pricing = pricing.copy(inputPriceMicrosPerMillion = 9_000_000)
+        stream.toList()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1_000_000L, dao.records.single().costMicros)
+        assertEquals(1_000_000L, dao.records.single().inputPriceMicros)
+    }
+
+    @Test
+    fun `one wrapper keeps an unpriced snapshot across retries`() = runTest {
+        var pricing: TokenPricing? = null
+        val recorder = UsageRecorder(dao, this, pricingProvider = { listOfNotNull(pricing) })
+        val wrapped = recorder.wrap(
+            FakeProvider(result = TokenUsage(promptTokens = 1_000_000)),
+            tag.copy(messageId = Uuid.random()),
+        )
+
+        wrapped.generateText(setting, emptyList(), params)
+        pricing = TokenPricing(
+            providerId = setting.id.toString(),
+            modelId = model.id.toString(),
+            inputPriceMicrosPerMillion = 1_000_000,
+            outputPriceMicrosPerMillion = 2_000_000,
+        )
+        wrapped.generateText(setting, emptyList(), params)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, dao.records.size)
+        assertTrue(dao.records.all { it.costMicros == null && it.costCurrency == null })
+        assertEquals(dao.records[0].messageId, dao.records[1].messageId)
+    }
+
+    @Test
+    fun `chat and compression wrappers retain the same fixed turn snapshot across settings edits`() = runTest {
+        var pricing = TokenPricing(
+            providerId = setting.id.toString(),
+            modelId = model.id.toString(),
+            inputPriceMicrosPerMillion = 1_500_000,
+            currency = "USD",
+        )
+        val recorder = UsageRecorder(dao, this, pricingProvider = { listOf(pricing) })
+        val snapshot = recorder.snapshotFor(pricing.providerId, pricing.modelId)
+        val messageId = Uuid.random()
+        val chat = tag.copy(messageId = messageId)
+        val compression = tag.copy(source = UsageSource.COMPRESSION)
+        val provider = FakeProvider(result = TokenUsage(promptTokens = 1_000_000))
+        for (requestTag in listOf(chat, compression, chat)) {
+            recorder.wrap(provider, requestTag, pricingSnapshot = snapshot, snapshotIsFixed = true)
+                .generateText(setting, emptyList(), params)
+            pricing = pricing.copy(currency = "CNY", inputPriceMicrosPerMillion = 5_000_000)
+        }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf("CHAT", "COMPRESSION", "CHAT"), dao.records.map { it.source })
+        assertEquals(listOf(messageId.toString(), null, messageId.toString()), dao.records.map { it.messageId })
+        assertTrue(dao.records.all { it.costCurrency == "USD" && it.costMicros == 1_500_000L })
+    }
+
+    @Test
+    fun `repeated terminal usage callbacks do not add tokens`() = runTest {
+        val usage = TokenUsage(promptTokens = 10, completionTokens = 5, cachedTokens = 2)
+        val provider = FakeProvider(chunks = flowOf(StreamChunk.Usage(usage), StreamChunk.Usage(usage)))
+
+        recorder().wrap(provider, tag).streamText(setting, emptyList(), params).toList()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, dao.records.size)
+        assertEquals(usage.promptTokens, dao.records.single().promptTokens)
+        assertEquals(usage.completionTokens, dao.records.single().completionTokens)
+        assertEquals(usage.cachedTokens, dao.records.single().cachedTokens)
+    }
+
+    @Test
     fun `requests without usage are not recorded`() = runTest {
         val recorder = recorder()
         recorder.wrap(FakeProvider(result = null), tag).generateText(setting, emptyList(), params)
@@ -96,6 +224,36 @@ class UsageRecorderTest {
         testScheduler.advanceUntilIdle()
 
         assertTrue(dao.records.isEmpty())
+    }
+
+    @Test
+    fun `write event is emitted after the row is inserted`() = runTest {
+        val recorder = recorder()
+        val event = async(start = CoroutineStart.UNDISPATCHED) { recorder.writes.first() }
+        recorder.wrap(FakeProvider(result = TokenUsage(promptTokens = 4, completionTokens = 1)), tag)
+            .generateText(setting, emptyList(), params)
+        testScheduler.advanceUntilIdle()
+        assertEquals(dao.records.single(), event.await())
+    }
+
+    @Test
+    fun `price snapshot remains immutable when configured price changes`() = runTest {
+        var pricing = TokenPricing(
+            providerId = setting.id.toString(),
+            modelId = model.id.toString(),
+            inputPriceMicrosPerMillion = 1_000_000,
+            outputPriceMicrosPerMillion = 2_000_000,
+        )
+        fun pricedRecorder() = UsageRecorder(dao, this, pricingProvider = { listOf(pricing) })
+        pricedRecorder().wrap(FakeProvider(result = TokenUsage(promptTokens = 1_000_000)), tag)
+            .generateText(setting, emptyList(), params)
+        testScheduler.advanceUntilIdle()
+        pricing = pricing.copy(inputPriceMicrosPerMillion = 3_000_000)
+        pricedRecorder().wrap(FakeProvider(result = TokenUsage(promptTokens = 1_000_000)), tag)
+            .generateText(setting, emptyList(), params)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf(1_000_000L, 3_000_000L), dao.records.map { it.inputPriceMicros })
+        assertEquals(listOf(1_000_000L, 3_000_000L), dao.records.map { it.costMicros })
     }
 }
 
@@ -115,6 +273,14 @@ private class FakeUsageRecordDAO : UsageRecordDAO {
     override suspend fun getRequestCountPerDay(source: String, since: Long) = emptyList<DayCount>()
 
     override suspend fun getTotalsBySource(since: Long) = emptyList<SourceUsage>()
+
+    override suspend fun getMessageUsage(messageId: String) = UsageTotals()
+
+    override fun observeMessageUsage(messageId: String) = flowOf(UsageTotals())
+
+    override suspend fun getMessageCostRows(messageId: String) = emptyList<UsageCostRow>()
+
+    override fun observeMessageCostRows(messageId: String) = flowOf(emptyList<UsageCostRow>())
 }
 
 private class FakeProvider(

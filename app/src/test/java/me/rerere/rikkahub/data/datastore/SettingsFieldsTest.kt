@@ -142,6 +142,19 @@ private val SAMPLE = Settings(
     autoCompressThreshold = 0.9f,
     assistantId = id(20),
     providers = listOf(ProviderSetting.OpenAI(id = id(31), name = "Provider")),
+    tokenPricings = listOf(
+        TokenPricing(
+            providerId = id(31).toString(),
+            modelId = id(32).toString(),
+            inputPriceMicrosPerMillion = 1_000_000,
+            cachedPriceMicrosPerMillion = 250_000,
+            outputPriceMicrosPerMillion = 2_000_000,
+            currency = "USD",
+            multiplierMicros = 1_500_000,
+            note = "sample",
+            updatedAt = 123L,
+        )
+    ),
     assistants = listOf(Assistant(id = id(20), name = "Assistant")),
     assistantTags = listOf(Tag(id = id(7), name = "tag")),
     searchServices = listOf(
@@ -200,6 +213,7 @@ private val STORED_KEYS = setOf(
     "enable_auto_compress",
     "auto_compress_threshold",
     "providers",
+    "token_pricings",
     "select_assistant",
     "assistants",
     "assistant_tags",

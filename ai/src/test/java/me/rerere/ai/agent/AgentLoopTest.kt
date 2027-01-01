@@ -1028,6 +1028,37 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `a notice before the first request and its retries use the assigned usage id`() = runTest {
+        val id = kotlin.uuid.Uuid.random()
+        provider.stream {
+            emit(StreamChunk.TextStart("empty"))
+            emit(StreamChunk.TextDelta("empty", ""))
+            throw IOException("connection reset")
+        }
+        provider.stream {
+            text("full")
+            usage(10, 2)
+            usage(10, 2)
+            finish()
+        }
+
+        val events = runToEnd(
+            request(retry = RetryPolicy.NETWORK).copy(messageId = id),
+            PendingHooks(hooks, listOf(notice("queued"))),
+        )
+
+        val message = events.finished().message
+        assertEquals(2, provider.requests.size)
+        assertEquals(1, events.filterIsInstance<AgentEvent.Retrying>().size)
+        assertEquals(setOf(id), events.messageIds())
+        assertEquals(id, message.id)
+        assertEquals(notice("queued"), message.parts.first())
+        assertEquals(listOf("full"), message.texts())
+        assertEquals(10, message.usage?.promptTokens)
+        assertEquals(2, message.usage?.completionTokens)
+    }
+
+    @Test
     fun `pending parts are appended after executed tools`() = runTest {
         val noticeHooks = PendingHooks(hooks, emptyList(), listOf(notice("a")))
         provider.stream {
