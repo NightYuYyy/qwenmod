@@ -2,11 +2,13 @@ package me.rerere.rikkahub.data.workspace
 
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.ssh.SshWorkspaceBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,7 +111,7 @@ class WorkspaceFileReferencesTest {
         )
         val found = WorkspaceFileReferences.collect(parts, ssh)
         assertEquals(WorkspaceFileReference("$root/report.pdf", WorkspaceFileReference.Source.MARKDOWN), found[0])
-        assertEquals(WorkspaceFileReference("$root/out.txt", WorkspaceFileReference.Source.TOOL), found[1])
+        assertEquals(WorkspaceFileReference("$root/out.txt", WorkspaceFileReference.Source.TOOL, lastWriteId = "1"), found[1])
         assertEquals((1..12).map { "$root/noise-$it" }, found.drop(2).map { it.path })
     }
 
@@ -167,9 +169,94 @@ class WorkspaceFileReferencesTest {
             UIMessagePart.Text("[same file](sandbox:/workspace/100%25+done.txt)"),
         )
         assertEquals(
-            listOf(WorkspaceFileReference(path, WorkspaceFileReference.Source.TOOL)),
+            listOf(WorkspaceFileReference(path, WorkspaceFileReference.Source.TOOL, lastWriteId = "1")),
             WorkspaceFileReferences.collect(parts, local),
         )
+    }
+
+    @Test
+    fun shellReadsEscapedForegroundAndBackgroundJsonWithoutTreatingMetadataAsFiles() {
+        val foreground = buildJsonObject {
+            put("exitCode", 0)
+            put("stdout", "header\n/workspace/a+b.csv\r\n/workspace/100%25.csv\n\"/workspace/quoted.csv\"")
+            put("stderr", "warning\t/workspace/err.log\n")
+            put("timedOut", false)
+        }
+        val background = buildJsonObject {
+            put("taskId", "1")
+            put("status", "completed")
+            put("logPath", "/tmp/internal.log")
+            put("output", "/workspace/a+b.csv\n/workspace/end.csv\n")
+        }
+        val parts = listOf(
+            shell(foreground.toString()),
+            shell(background.toString(), "workspace_shell_output"),
+            shell("/workspace/legacy.txt\n/workspace/second.txt"),
+        )
+        assertEquals(
+            listOf("a+b.csv", "100%25.csv", "quoted.csv", "err.log", "end.csv", "legacy.txt", "second.txt")
+                .map { "/workspace/$it" },
+            WorkspaceFileReferences.collect(parts, local).map { it.path },
+        )
+    }
+
+    @Test
+    fun truncatedJsonKeepsCompleteLinesWithinTheSharedRawScanBudget() {
+        val first = """{"exitCode":0,"stdout":"log\n/workspace/ok.csv\n"""
+        val tail = "/workspace/cut"
+        val padding = " ".repeat(WorkspaceFileReferences.MAX_SHELL_CHARS - first.length - tail.length)
+        val json = first + padding + tail + """.csv","stderr":"","timedOut":false}"""
+        val parts = listOf(shell(json), shell("/workspace/later.csv"))
+        assertEquals(listOf("/workspace/ok.csv"), WorkspaceFileReferences.collect(parts, local).map { it.path })
+    }
+
+    @Test
+    fun shellDecodesJsonEscapesOnlyOnceAndNeverScansThroughTheCutoff() {
+        val text = """{"exitCode":0,"stdout":"\u002fworkspace/a.csv\n/workspace/b.csv\\n/workspace/not-a-new-line.csv"}"""
+        assertEquals(
+            listOf("/workspace/a.csv", "/workspace/b.csv"),
+            WorkspaceFileReferences.collect(listOf(shell(text)), local).map { it.path },
+        )
+        for (cut in listOf("\\", "\\u00")) {
+            val prefix = """{"exitCode":0,"stdout":"line\n/workspace/kept.csv\n"""
+            val padding = " ".repeat(WorkspaceFileReferences.MAX_SHELL_CHARS - prefix.length - cut.length)
+            val suffix = if (cut == "\\") "n" else "0a"
+            val log = prefix + padding + cut + suffix + """/workspace/too-late.csv"}"""
+            assertEquals(
+                listOf("/workspace/kept.csv"),
+                WorkspaceFileReferences.collect(listOf(shell(log)), local).map { it.path },
+            )
+        }
+    }
+
+    @Test
+    fun failedAndDeniedToolsDoNotAdvertiseExistingFiles() {
+        val failed = fileTool("""{"path":"/workspace/old.csv"}""").copy(
+            output = listOf(UIMessagePart.Text("""{"error":"File already exists: /workspace/old.csv"}""")),
+        )
+        val edit = failed.copy(toolName = "workspace_edit_file")
+        val denied = fileTool("""{"path":"/workspace/denied.csv"}""").copy(approvalState = ToolApprovalState.Denied())
+        val cancelled = fileTool("""{"path":"/workspace/cancelled.csv"}""").copy(
+            output = listOf(UIMessagePart.Text("""{"status":"cancelled"}""")),
+        )
+        val parts = listOf(failed, edit, denied, cancelled, failed.copy(toolName = "workspace_shell"))
+        assertTrue(WorkspaceFileReferences.collect(parts, local).isEmpty())
+        val link = UIMessagePart.Text("[explicit](/workspace/old.csv)")
+        assertEquals(WorkspaceFileReference.Source.MARKDOWN, WorkspaceFileReferences.collect(parts + link, local).single().source)
+    }
+
+    @Test
+    fun laterSuccessfulWriteInvalidatesOnlyTheMatchingPreviewEvenWhenLinkedFirst() {
+        val link = UIMessagePart.Text("[a](/workspace/a) [b](/workspace/b)")
+        val write = fileTool("""{"path":"/workspace/a"}""")
+        val before = WorkspaceFileReferences.collect(listOf(link), local)
+        val after = WorkspaceFileReferences.collect(listOf(link, write), local)
+        assertEquals(before.map { it.path }, after.map { it.path })
+        assertNotEquals(before[0], after[0])
+        assertEquals(before[1], after[1])
+        assertEquals(after, WorkspaceFileReferences.collect(listOf(link, write, UIMessagePart.Text("more")), local))
+        val edit = write.copy(toolName = "workspace_edit_file", toolCallId = "2")
+        assertNotEquals(after[0], WorkspaceFileReferences.collect(listOf(link, write, edit), local).first())
     }
 
     private fun shell(log: String, name: String = "workspace_shell") =

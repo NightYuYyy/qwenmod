@@ -99,14 +99,18 @@ private fun WorkspaceFileChips(parts: List<UIMessagePart>, workspaceId: String) 
     var visibleCount by remember { mutableIntStateOf(FILES_PER_PAGE) }
     val visible = remember(references, visibleCount) { references.take(visibleCount) }
     val inspected = remember(delivery) { mutableStateMapOf<String, WorkspaceFileInfo?>() }
+    val retries = remember(delivery) { mutableStateMapOf<String, Int>() }
     // Streaming text can add or reorder paths. Keep existing checks alive and inspect only visible paths.
     visible.forEach { reference ->
         key(reference.path) {
             DisposableEffect(inspected) {
-                onDispose { inspected.remove(reference.path) }
+                onDispose {
+                    inspected.remove(reference.path)
+                    retries.remove(reference.path)
+                }
             }
-            LaunchedEffect(delivery) {
-                inspected[reference.path] = delivery.inspect(workspaceId, reference)
+            LaunchedEffect(delivery, reference.lastWriteId, retries[reference.path]) {
+                inspected[reference.path] = delivery.inspect(workspaceId, reference, preview = true)
             }
         }
     }
@@ -163,6 +167,17 @@ private fun WorkspaceFileChips(parts: List<UIMessagePart>, workspaceId: String) 
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        if (unavailable.isNotEmpty()) {
+            ChatMessageFileChip(
+                text = stringResource(R.string.chat_page_notice_retry),
+                onClick = {
+                    unavailable.forEach {
+                        inspected.remove(it.path)
+                        retries[it.path] = (retries[it.path] ?: 0) + 1
+                    }
+                },
+            )
+        }
         visible.forEach { reference ->
             val info = results[reference.path] ?: return@forEach
             ChatMessageFileChip(

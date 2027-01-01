@@ -26,6 +26,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class WorkspaceFileDeliveryTest {
@@ -96,6 +98,112 @@ class WorkspaceFileDeliveryTest {
             R.string.chat_workspace_file_delivery_failed,
             IllegalStateException("internal").workspaceFileError()
         )
+    }
+
+    @Test
+    fun cacheLimitCountsActualBytesAcrossWritesAndDeletesPartialCopies() = runTest {
+        val cache = temp.newFolder("cache")
+        val exact = WorkspaceFileDelivery.provideFile(info, null, cache, { it }, maxCacheBytes = 4) {
+            it.write(0)
+            it.write(byteArrayOf(8, 1, 2, 3), 1, 3)
+        }
+        assertArrayEquals(byteArrayOf(0, 1, 2, 3), exact.readBytes())
+        for (single in listOf(false, true)) {
+            val failure = runCatching {
+                WorkspaceFileDelivery.provideFile(info, null, cache, { it }, maxCacheBytes = 4) {
+                    it.write(byteArrayOf(1, 2, 3, 4))
+                    if (single) it.write(5) else it.write(byteArrayOf(5, 6))
+                }
+            }.exceptionOrNull()
+            assertEquals(R.string.chat_workspace_file_too_large, (failure as? Exception)?.workspaceFileError())
+            assertEquals(listOf(exact), cache.listFiles().orEmpty().toList())
+        }
+    }
+
+    @Test
+    fun previewRetriesTransientFailureOnceAndPropagatesCancellation() = runTest {
+        var calls = 0
+        val recovered = inspectWorkspaceFile(info.reference, preview = true) {
+            if (++calls == 1) throw IOException("offline")
+            5L
+        }
+        assertEquals(5L, recovered?.sizeBytes)
+        assertEquals(2, calls)
+        calls = 0
+        val offline = inspectWorkspaceFile(info.reference, preview = true) {
+            calls++
+            throw IOException()
+        }
+        assertEquals(null, offline)
+        assertEquals(2, calls)
+        calls = 0
+        val cancelled = runCatching {
+            inspectWorkspaceFile(info.reference, preview = true) {
+                calls++
+                throw CancellationException()
+            }
+        }.exceptionOrNull()
+        assertTrue(cancelled is CancellationException)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun shellPreviewCanRecoverButMissingFilesAndDirectActionsAreNotRetried() = runTest {
+        val shell = info.reference.copy(source = WorkspaceFileReference.Source.SHELL)
+        var calls = 0
+        val result = inspectWorkspaceFile(shell, preview = true) {
+            if (++calls == 1) throw IOException("reconnecting")
+            8L
+        }
+        assertEquals(8L, result?.sizeBytes)
+        assertEquals(2, calls)
+        val missing = inspectWorkspaceFile(shell, preview = true) {
+            calls++
+            throw FileNotFoundException()
+        }
+        assertEquals(null, missing)
+        val action = inspectWorkspaceFile(shell) {
+            calls++
+            throw IOException("offline")
+        }
+        assertEquals(null, action)
+        assertEquals(4, calls)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun previewBackoffReleasesAllPermitsAndStopsWhenLeavingChat() = runTest {
+        var calls = 0
+        val waiting = List(3) {
+            launch {
+                inspectWorkspaceFile(info.reference, preview = true) {
+                    calls++
+                    throw IOException()
+                }
+            }
+        }
+        runCurrent()
+        val ready = async { inspectWorkspaceFile(info.reference) { 1L } }
+        runCurrent()
+        assertTrue(ready.isCompleted)
+        waiting.forEach { it.cancelAndJoin() }
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun cacheFailureWrappedBySftpStillReportsSizeAndRemovesPartialFile() = runTest {
+        val cache = temp.newFolder("cache")
+        val failure = runCatching {
+            WorkspaceFileDelivery.provideFile(info, null, cache, { it }, maxCacheBytes = 4) {
+                try {
+                    it.write(ByteArray(5))
+                } catch (error: IOException) {
+                    throw IOException("wrapped", error)
+                }
+            }
+        }.exceptionOrNull()
+        assertEquals(R.string.chat_workspace_file_too_large, (failure as? Exception)?.workspaceFileError())
+        assertTrue(cache.listFiles().orEmpty().isEmpty())
     }
 
     @Test

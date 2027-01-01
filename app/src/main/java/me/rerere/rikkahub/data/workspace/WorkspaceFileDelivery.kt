@@ -8,6 +8,7 @@ import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -19,6 +20,7 @@ import me.rerere.rikkahub.utils.reportExportFailure
 import me.rerere.rikkahub.utils.writeUriViaTempFile
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
@@ -34,6 +36,24 @@ data class WorkspaceFileInfo(
 private class UnavailableWorkspaceFile : FileNotFoundException()
 private class WorkspaceFileTooLarge : IOException()
 
+// The source may grow after stat. Limit the bytes actually written, including bulk writes.
+private class LimitedCacheStream(output: OutputStream, private var remaining: Long) : FilterOutputStream(output) {
+    private fun reserve(count: Int) {
+        if (count > remaining) throw WorkspaceFileTooLarge()
+        remaining -= count
+    }
+
+    override fun write(b: Int) {
+        reserve(1)
+        out.write(b)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        reserve(len)
+        out.write(b, off, len)
+    }
+}
+
 @StringRes
 internal fun Exception.workspaceFileError(): Int = when (this) {
     is UnavailableWorkspaceFile -> R.string.chat_workspace_file_unavailable
@@ -46,16 +66,24 @@ private val inspectionPermits = Semaphore(3)
 
 internal suspend fun inspectWorkspaceFile(
     reference: WorkspaceFileReference,
+    preview: Boolean = false,
     readSize: suspend () -> Long?,
-): WorkspaceFileInfo? = inspectionPermits.withPermit {
+): WorkspaceFileInfo? {
     val size = try {
-        readSize() ?: return@withPermit null
+        try {
+            inspectionPermits.withPermit { readSize() }
+        } catch (error: IOException) {
+            // A reconnect can recover a preview. Never hold a permit during backoff or retry a missing file.
+            if (!preview || error is FileNotFoundException) return null
+            delay(1_000)
+            inspectionPermits.withPermit { readSize() }
+        }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        return@withPermit null
-    }
-    WorkspaceFileInfo(
+        return null
+    } ?: return null
+    return WorkspaceFileInfo(
         reference = reference,
         name = reference.path.substringAfterLast('/'),
         sizeBytes = size,
@@ -71,8 +99,12 @@ internal suspend fun inspectWorkspaceFile(
 class WorkspaceFileDelivery(
     private val repository: WorkspaceRepository,
 ) {
-    suspend fun inspect(workspaceId: String, reference: WorkspaceFileReference): WorkspaceFileInfo? =
-        inspectWorkspaceFile(reference) {
+    suspend fun inspect(
+        workspaceId: String,
+        reference: WorkspaceFileReference,
+        preview: Boolean = false,
+    ): WorkspaceFileInfo? =
+        inspectWorkspaceFile(reference, preview) {
             val path = reference.path
             val layout = repository.layout(workspaceId) ?: return@inspectWorkspaceFile null
             if (layout.resolveDeliveryPath(path) != path) return@inspectWorkspaceFile null
@@ -144,6 +176,7 @@ class WorkspaceFileDelivery(
             local: File?,
             cacheDir: File,
             uriForFile: (File) -> T,
+            maxCacheBytes: Long = MAX_CACHE_BYTES,
             export: suspend (OutputStream) -> Unit,
         ): T {
             if (local != null) {
@@ -154,16 +187,19 @@ class WorkspaceFileDelivery(
                     // Keep the provider roots narrow and use the same cache path as SSH.
                 }
             }
-            if (info.sizeBytes > MAX_CACHE_BYTES) throw WorkspaceFileTooLarge()
+            if (info.sizeBytes > maxCacheBytes) throw WorkspaceFileTooLarge()
             cacheDir.mkdirs()
             cleanupCache(cacheDir)
             val ext = info.name.substringAfterLast('.', "").takeIf { it.matches(Regex("[A-Za-z0-9]{1,12}")) }
             val file = File(cacheDir, "workspace_${UUID.randomUUID()}.${ext ?: "bin"}")
             try {
-                file.outputStream().use { export(it) }
+                file.outputStream().use { export(LimitedCacheStream(it, maxCacheBytes)) }
                 return uriForFile(file)
             } catch (error: Throwable) {
                 file.delete()
+                // SFTP may wrap the output stream's exception in a transport exception.
+                val cause = error.cause
+                if (error !is CancellationException && cause is WorkspaceFileTooLarge) throw cause
                 throw error
             }
         }

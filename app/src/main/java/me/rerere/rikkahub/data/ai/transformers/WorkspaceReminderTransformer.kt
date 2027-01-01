@@ -42,7 +42,7 @@ class WorkspaceReminderTransformer(
         val prompt = if (workspace.isSsh()) {
             val environment = remoteEnvironments.get(workspaceId, workspace.sshConfig) {
                 // shell 探测需要连接, 失败时不再读发行版, 以免再等一次超时
-                RemoteEnvironment(shell = workspaceRepository.shell(workspaceId), distro = readDistroName(workspaceId))
+                RemoteEnvironment(shell = workspaceRepository.shell(workspaceId), distro = readDistroName(workspaceId, layout))
             }.getOrElse { e ->
                 Log.w("WorkspaceReminder", "Workspace unreachable: $workspaceId", e)
                 return messages.withPrompt(buildUnreachablePrompt(workspace, layout, e))
@@ -101,8 +101,9 @@ class WorkspaceReminderTransformer(
         }
     }
 
-    private suspend fun readDistroName(workspaceId: String): String? =
+    private suspend fun readDistroName(workspaceId: String, sshLayout: WorkspaceLayout? = null): String? =
         OS_RELEASE_PATHS.firstNotNullOfOrNull { path ->
+            if (sshLayout != null && sshLayout.resolveDeliveryPath(path) == null) return@firstNotNullOfOrNull null
             readRootfsText(workspaceId, path, MAX_OS_RELEASE_BYTES)?.let(::parseOsReleaseName)
         }
 
@@ -287,6 +288,8 @@ internal fun buildSshWorkspacePrompt(
     )
     if (distro != null) {
         appendLine("- The remote operating system is $distro.")
+    } else {
+        appendLine("- The remote distribution is unknown. Do not assume a particular package manager.")
     }
     appendShellLine(shell)
     appendLine("- Available tools:")
