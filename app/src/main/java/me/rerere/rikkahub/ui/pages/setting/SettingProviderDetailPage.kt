@@ -261,7 +261,8 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                     ProviderDetailTab.CONFIG -> {
                         SettingProviderConfigPage(
                             provider = provider,
-                            onEdit = {
+                            onEdit = onEdit,
+                            onSave = {
                                 onEdit(it)
                                 toaster.show(
                                     context.getString(R.string.setting_provider_page_save_success),
@@ -297,9 +298,15 @@ fun SettingProviderDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
 private fun SettingProviderConfigPage(
     provider: ProviderSetting,
     onEdit: (ProviderSetting) -> Unit,
+    onSave: (ProviderSetting) -> Unit,
     onDelete: () -> Unit
 ) {
     var internalProvider by remember(provider) { mutableStateOf(provider) }
+    // 配置项修改即同步写入设置，避免切到模型页后仍用旧的 API Key/Base URL
+    val updateDraft: (ProviderSetting) -> Unit = { updated ->
+        internalProvider = updated
+        onEdit(updated)
+    }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showTestDialog by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(true) }
@@ -324,9 +331,7 @@ private fun SettingProviderConfigPage(
         ) {
             ProviderConfigure(
                 provider = internalProvider,
-                onEdit = {
-                    internalProvider = it
-                }
+                onEdit = updateDraft
             )
 
             // 账号类的额度查询写死在 Provider 里，没有这一项
@@ -337,7 +342,7 @@ private fun SettingProviderConfigPage(
                     supportingContent = if (provider.supportsQuota) {
                         { ProviderQuotaText(providerSetting = provider) }
                     } else null,
-                    onEdit = { internalProvider = apiKeyProvider.withQuotaQuery(it) }
+                    onEdit = { updateDraft(apiKeyProvider.withQuotaQuery(it)) }
                 )
             }
 
@@ -381,8 +386,10 @@ private fun SettingProviderConfigPage(
             ) {
                 Button(
                     onClick = {
-                        val providerToSave: ProviderSetting = internalProvider
-                        onEdit(providerToSave.copyProvider(name = providerToSave.name.trim()))
+                        val providerToSave: ProviderSetting =
+                            internalProvider.copyProvider(name = internalProvider.name.trim())
+                        internalProvider = providerToSave
+                        onSave(providerToSave)
                     }
                 ) {
                     Row(

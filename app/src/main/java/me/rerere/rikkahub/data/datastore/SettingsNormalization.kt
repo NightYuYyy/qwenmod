@@ -5,6 +5,7 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_ASSISTANT_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.LEGACY_DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.search.SearchServiceOptions
 
 /** 读盘后和每次修改后都要过一遍，保证内存里的设置始终是规整的。 */
 internal fun Settings.normalized(): Settings =
@@ -16,6 +17,7 @@ internal fun Settings.normalized(): Settings =
     })
         .withBuiltInDefaults()
         .withoutInvalidReferences()
+        .withoutRemovedSearchServices()
         .withValuesInRange()
 
 // 补齐缺失的内置提供商/助手/TTS，内置提供商的描述信息始终以代码里的为准
@@ -130,6 +132,23 @@ internal fun Settings.withoutInvalidReferences(): Settings {
         modeInjections = settings.modeInjections.distinctBy { it.id },
         lorebooks = settings.lorebooks.distinctBy { it.id },
         quickMessages = settings.quickMessages.distinctBy { it.id },
+    )
+}
+
+// 清理已下线的上游 RikkaHub 搜索服务配置，并尽量保持当前选中的仍是同一项
+private fun Settings.withoutRemovedSearchServices(): Settings {
+    val hasRemoved = searchServices.any { it is SearchServiceOptions.RikkaHubOptions }
+    if (!hasRemoved) return this
+
+    val selectedId = searchServices.getOrNull(searchServiceSelected)?.id
+    val remaining = searchServices.filterNot { it is SearchServiceOptions.RikkaHubOptions }
+    val services = remaining.ifEmpty { listOf(SearchServiceOptions.DEFAULT) }
+    val selected = services.indexOfFirst { it.id == selectedId }
+        .takeIf { it >= 0 }
+        ?: searchServiceSelected.coerceIn(0, services.lastIndex)
+    return copy(
+        searchServices = services,
+        searchServiceSelected = selected,
     )
 }
 
