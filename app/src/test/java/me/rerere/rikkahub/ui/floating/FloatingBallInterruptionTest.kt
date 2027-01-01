@@ -4,11 +4,15 @@ import kotlinx.coroutines.runBlocking
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRVoiceTurn
 import me.rerere.rikkahub.service.AdmissionRejectReason
+import me.rerere.rikkahub.service.BackgroundShellForegroundService
+import me.rerere.rikkahub.service.ChatGenerationForegroundService
 import me.rerere.rikkahub.service.FloatingBallForegroundStartHandshake
 import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
 import me.rerere.rikkahub.service.InputAdmissionDecision
 import me.rerere.rikkahub.service.MediaCreationForegroundService
+import me.rerere.rikkahub.service.MemoryDreamForegroundService
 import me.rerere.rikkahub.service.TtsPlaybackInterlock
+import me.rerere.rikkahub.service.WebServerService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -203,12 +207,17 @@ class FloatingBallInterruptionTest {
 
     @Test
     fun foregroundServicesUseDistinctStableNotificationIds() {
-        assertTrue(
-            FloatingBallRecordingForegroundService.NOTIFICATION_ID !=
+        assertEquals(
+            listOf(2001, 2002, 2003, 2004, 2005, 2006),
+            listOf(
+                WebServerService.NOTIFICATION_ID,
+                ChatGenerationForegroundService.NOTIFICATION_ID,
                 MediaCreationForegroundService.NOTIFICATION_ID,
+                MemoryDreamForegroundService.NOTIFICATION_ID,
+                BackgroundShellForegroundService.NOTIFICATION_ID,
+                FloatingBallRecordingForegroundService.NOTIFICATION_ID,
+            ),
         )
-        assertEquals(2004, FloatingBallRecordingForegroundService.NOTIFICATION_ID)
-        assertEquals(2003, MediaCreationForegroundService.NOTIFICATION_ID)
     }
 
     @Test

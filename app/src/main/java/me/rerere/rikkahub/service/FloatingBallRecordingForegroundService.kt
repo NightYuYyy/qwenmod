@@ -17,7 +17,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.common.android.RedactedLog
-import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.R
 import java.util.UUID
 
@@ -166,7 +165,7 @@ class FloatingBallRecordingForegroundService : Service() {
     companion object {
         private const val EXTRA_START_TOKEN = "start_token"
         private val handshake = FloatingBallForegroundStartHandshake()
-        const val NOTIFICATION_ID = 2004
+        const val NOTIFICATION_ID = 2006
 
         @MainThread
         internal suspend fun acquire(context: Context, onDestroyed: () -> Unit): AutoCloseable? = handshake.acquire(
@@ -206,8 +205,7 @@ class FloatingBallRecordingForegroundService : Service() {
     }
 
     private fun enterForeground() {
-        val notification = NotificationCompat.Builder(this, CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_rikkahub)
+        val notification = ForegroundChannel.ChatLiveUpdate.notificationBuilder(this)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(getString(R.string.floating_ball_recording))
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

@@ -388,6 +388,10 @@ internal class FloatingBallInterruptionController(
     fun onPointerMove(x: Float, y: Float) = apply(arbiter.move(x, y))
 
     fun onPointerUp(): Boolean {
+        if (isHolding() && !isScreenInteractive()) {
+            onPointerCancel()
+            return false
+        }
         val dragging = arbiter.phase() == FloatingBallPhase.DRAGGING
         val effect = arbiter.release()
         apply(effect)
@@ -427,6 +431,10 @@ internal class FloatingBallInterruptionController(
     }
 
     fun onModeChanged(mode: FloatingBallExecutionMode) = apply(arbiter.modeChanged(mode))
+
+    fun onOverlayPermissionLost() {
+        if (isHolding()) onPointerCancel()
+    }
 
     fun cancelConfirmation() {
         if (!arbiter.isConfirming()) return
@@ -675,6 +683,10 @@ internal class FloatingBallInterruptionController(
                 delay(min(100L, remaining))
             }
             if (!arbiter.isConfirming() || capturedGeneration != generation) return@launch
+            if (!isScreenInteractive()) {
+                cancelConfirmation()
+                return@launch
+            }
             when (currentMode()) {
                 FloatingBallExecutionMode.MAIN_SCREEN -> {
                     arbiter.confirmCancelled()

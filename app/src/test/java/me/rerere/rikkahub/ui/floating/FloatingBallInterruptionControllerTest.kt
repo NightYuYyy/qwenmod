@@ -344,6 +344,38 @@ class FloatingBallInterruptionControllerTest {
     }
 
     @Test
+    fun overlayLossOrLockAtReleaseStopsCaptureWithoutSendingOrSaving() = runTest {
+        for (overlayLost in listOf(true, false)) {
+            val r = Rig(this)
+            val recorder = r.record()
+            recorder.transcript("unconfirmed")
+            if (overlayLost) r.controller.onOverlayPermissionLost() else r.interactive = false
+            assertFalse(r.controller.onPointerUp())
+            assertFalse(r.service.foreground)
+            assertEquals(1, r.service.releases)
+            assertEquals(1, recorder.disposals)
+            advanceTimeBy(16_000)
+            assertTrue(r.sent.isEmpty())
+            assertTrue(r.drafts.isEmpty())
+        }
+    }
+
+    @Test
+    fun lockDuringConfirmationPreventsDelayedSend() = runTest {
+        val r = Rig(this)
+        r.record().state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "hold"))
+        assertFalse(r.controller.onPointerUp())
+        runCurrent()
+        assertEquals(FloatingBallPhase.CONFIRMING, r.state.phase)
+        r.interactive = false
+        advanceTimeBy(5_000)
+        assertFalse(r.service.foreground)
+        assertEquals(FloatingBallPhase.IDLE, r.state.phase)
+        assertTrue(r.sent.isEmpty())
+        assertTrue(r.drafts.isEmpty())
+    }
+
+    @Test
     fun scopeCancellationReleasesAnActiveOrFinalizingRecorder() = runTest {
         for (finish in listOf(false, true)) {
             val job = Job()

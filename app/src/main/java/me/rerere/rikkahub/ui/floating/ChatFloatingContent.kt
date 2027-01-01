@@ -177,9 +177,9 @@ internal fun ChatFloatingBubble(
         modifier = Modifier
             .padding(6.dp)
             .pointerInput(onClick, onPointerDown, onPointerUp, onPointerCancel, onLongPress) {
+                var active = false
                 try {
                     awaitPointerEventScope {
-                        var active = false
                         var dragStarted = false
                         var longPressTriggered = false
                         var downX = 0f
@@ -187,9 +187,16 @@ internal fun ChatFloatingBubble(
                         var downAt = 0L
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull() ?: continue
+                            val change = event.changes.singleOrNull()
+                            // A second pointer or a consumed cancellation ends this hold. Wait for
+                            // a fresh down instead of arming again on the remaining finger's move.
+                            if (change == null || change.isConsumed) {
+                                if (active) onPointerCancel()
+                                active = false
+                                continue
+                            }
                             when {
-                                !active && change.pressed -> {
+                                !active && change.pressed && !change.previousPressed -> {
                                     active = true
                                     dragStarted = false
                                     longPressTriggered = false
@@ -230,8 +237,8 @@ internal fun ChatFloatingBubble(
                             }
                         }
                     }
-                } catch (_: kotlinx.coroutines.CancellationException) {
-                    onPointerCancel()
+                } finally {
+                    if (active) onPointerCancel()
                 }
             },
     ) {

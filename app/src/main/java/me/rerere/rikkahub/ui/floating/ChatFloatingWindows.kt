@@ -195,7 +195,9 @@ class ChatFloatingWindows(
 
     private fun render(expanded: Boolean?) {
         // 后台弹不出权限申请页，没有权限就不显示
-        if (expanded == null || !FxPermission.isGranted(context)) {
+        val permitted = FxPermission.isGranted(context)
+        if (!permitted) interruption.onOverlayPermissionLost()
+        if (expanded == null || !permitted) {
             bubble?.cancel()
             panel?.cancel()
             bubble = null
@@ -214,7 +216,9 @@ class ChatFloatingWindows(
     }
 
     private fun renderInteraction(phase: FloatingBallPhase) {
-        renderFloatingBallInteraction(phase, FxPermission.isGranted(context), ::disposeInteraction) { visible ->
+        val permitted = FxPermission.isGranted(context)
+        if (!permitted) interruption.onOverlayPermissionLost()
+        renderFloatingBallInteraction(phase, permitted, ::disposeInteraction) { visible ->
             val control = interaction ?: installInteraction().also { interaction = it }
             positionInteraction()
             if (visible) control.show() else control.hide()
