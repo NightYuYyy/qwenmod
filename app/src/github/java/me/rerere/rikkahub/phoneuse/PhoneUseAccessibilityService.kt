@@ -73,6 +73,10 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
     @Volatile
     private var lastUiEventAt: Long = 0L
 
+    @Volatile
+    override var uiChangeSequence: Long = 0L
+        private set
+
     override fun onServiceConnected() {
         Log.i(TAG, "onServiceConnected")
         manager.attach(this)
@@ -106,7 +110,9 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
         if (event == null) return
         // 自己的窗口（悬浮窗、界面）引起的变化不算
         val pkg = event.packageName?.toString()
-        if (pkg == null || pkg == packageName) return
+        if (pkg == packageName) return
+        uiChangeSequence++
+        if (pkg == null) return
         lastUiEventAt = SystemClock.uptimeMillis()
         if (me.rerere.rikkahub.skill.SkillRecorder.isRecording()) {
             me.rerere.rikkahub.skill.SkillRecorder.onAccessibilityEvent(event, applicationContext)

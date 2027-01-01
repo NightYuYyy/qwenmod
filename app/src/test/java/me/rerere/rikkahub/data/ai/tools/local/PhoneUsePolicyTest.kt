@@ -162,6 +162,19 @@ class PhoneUsePolicyTest {
     }
 
     @Test
+    fun `covered nodes still contribute sensitive evidence without blocking ordinary covered text`() {
+        val ordinary = screen().elements.single().copy(covered = true)
+        assertTrue(classifyPhoneUseRequest(args("screenshot"), screen(element = ordinary)).isReadOnly)
+        for (node in listOf(ordinary.copy(password = true), ordinary.copy(label = "Verification code 123456"))) {
+            val screen = screen(element = node)
+            assertTrue(classifyPhoneUseRequest(args("observe"), screen).isReadOnly)
+            for (action in listOf("screenshot", "tap", "open_app")) {
+                assertEquals(action, PhoneUsePolicyTier.HAND_BACK, classifyPhoneUseRequest(args(action), screen).tier)
+            }
+        }
+    }
+
+    @Test
     fun `protected keys skip confirmation even on an ordinary screen`() {
         for (key in listOf("lock_screen", "POWER_DIALOG", "accessibility_shortcut")) {
             val input = buildJsonObject {

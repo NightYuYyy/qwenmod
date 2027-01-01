@@ -150,6 +150,9 @@ interface PhoneController {
      */
     suspend fun isSnapshotCurrent(snapshot: PhoneScreen): Boolean = false
 
+    /** Changes on external UI events, including a transient window that closes during a screenshot. */
+    val uiChangeSequence: Long? get() = null
+
     /** JPEG 截图，长边不超过 [maxSide] */
     suspend fun screenshot(maxSide: Int): ByteArray
 

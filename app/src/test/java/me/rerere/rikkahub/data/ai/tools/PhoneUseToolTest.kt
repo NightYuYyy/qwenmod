@@ -144,6 +144,23 @@ class PhoneUseToolTest {
     }
 
     @Test
+    fun `truncated output never prompts or dispatches even with complete JSON and a prior approval`() = runTest {
+        manager.attach(controller)
+        tool.execute(observe)
+        val approved = pending(tap).copy(approvalState = ToolApprovalState.Approved)
+        for (call in listOf(request(tap), approved)) {
+            val truncated = call.copy(metadata = buildJsonObject {
+                call.metadata?.forEach { (key, value) -> put(key, value) }
+                put("agent.truncatedInput", true)
+            })
+            val result = runBatch(truncated)
+            assertEquals(AgentFinishReason.Paused, result.reason)
+            assertTrue(result.message.getTools().single().output.text().contains("截断"))
+        }
+        assertTrue(controller.gestures.isEmpty())
+    }
+
+    @Test
     fun `pending and missing approval evidence cannot dispatch`() = runTest {
         manager.attach(controller)
         assertTrue(tool.execute(observe).text().contains("Elements"))
@@ -391,6 +408,56 @@ class PhoneUseToolTest {
         assertTrue(output.contains("stopped for your safety"))
         assertEquals(0, controller.screenshotCalls)
         assertTrue(savedScreenshots.isEmpty())
+    }
+
+    @Test
+    fun `covered verification text is redacted even when the tree is complete`() = runTest {
+        manager.attach(controller)
+        controller.extraElements = listOf(coveredText.copy(label = "Verification code 654321"))
+        val output = tool.execute(observe).text()
+        assertTrue(output.contains("Sensitive screen"))
+        assertFalse(output.contains("654321"))
+        assertFalse(tool.needsApproval(tap))
+        assertTrue(call { put("action", "screenshot") }.contains("stopped"))
+        assertEquals(0, controller.screenshotCalls)
+        assertTrue(savedScreenshots.isEmpty())
+    }
+
+    @Test
+    fun `sensitive changes during initial screenshot never reach storage OCR or model`() = runTest {
+        manager.attach(controller)
+        controller.afterScreenshot = { controller.firstLabel = "Verification code 654321" }
+        val parts = tool.execute(buildJsonObject { put("action", "screenshot") })
+        assertTrue(parts.single() is UIMessagePart.Text)
+        assertTrue(parts.text().contains("stopped"))
+        assertFalse(parts.text().contains("654321"))
+        assertFalse(parts.text().contains("screen_ocr"))
+        assertEquals(1, controller.captureCalls)
+        assertEquals(1, controller.screenshotCalls)
+        assertTrue(savedScreenshots.isEmpty())
+        assertFalse(manager.acting.value)
+    }
+
+    @Test
+    fun `transient window or loss of supervision discards screenshot despite matching final tree`() = runTest {
+        manager.attach(controller)
+        tool.execute(observe)
+        val changes = listOf<() -> Unit>(
+            { controller.uiChangeSequence++ },
+            { floatingWindowOn = false },
+            { manager.detach(controller) },
+        )
+        for (change in changes) {
+            floatingWindowOn = true
+            controller.afterScreenshot = change
+            val parts = tool.execute(buildJsonObject { put("action", "screenshot") })
+            assertTrue(parts.single() is UIMessagePart.Text)
+            assertTrue(parts.text().contains("stopped"))
+            assertTrue(savedScreenshots.isEmpty())
+            assertFalse(manager.acting.value)
+        }
+        assertEquals(1, controller.captureCalls)
+        assertEquals(changes.size, controller.screenshotCalls)
     }
 
     @Test
@@ -965,6 +1032,7 @@ class PhoneUseToolTest {
     @Test
     fun `action name is read from complete input only`() {
         assertEquals("tap", phoneUseActionOf("""{"action":"tap","element":3}"""))
+        assertNull(phoneUseActionOf("""{"action":"untrusted content 654321"}"""))
         assertNull(phoneUseActionOf("""{"action":"ta"""))
         assertNull(phoneUseActionOf(""))
     }
@@ -983,6 +1051,8 @@ class PhoneUseToolTest {
         val strokeGestures = mutableListOf<List<PhoneGestureSegment>>()
         val idleWaits = mutableListOf<Pair<Long, Long>>()
         var screenshotCalls = 0
+        override var uiChangeSequence = 0L
+        var afterScreenshot: () -> Unit = {}
         var captureCalls = 0
         var snapshotCurrent = true
         var nodeActionSucceeds = true
@@ -1025,6 +1095,7 @@ class PhoneUseToolTest {
 
         override suspend fun screenshot(maxSide: Int): ByteArray {
             screenshotCalls++
+            afterScreenshot()
             return ByteArray(0)
         }
 

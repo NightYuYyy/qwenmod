@@ -120,7 +120,8 @@ internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecisio
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.UNKNOWN, PhoneUseSensitiveReason.UNKNOWN_SCREEN)
     }
 
-    val visibleElements = screen.elements.filterNot { it.covered }
+    // Covered text can still be listed by describe() or partially visible in a screenshot.
+    val elements = screen.elements
     val appPackages = buildList {
         screen.packageName?.let(::add)
         addAll(screen.packages)
@@ -137,7 +138,7 @@ internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecisio
     }.joinToString(" ").normalizedPolicyText()
     val screenText = buildList {
         add(appIdentity)
-        visibleElements.forEach { element ->
+        elements.forEach { element ->
             add(element.label)
             add(element.resourceId.orEmpty())
             add(element.inputType.orEmpty())
@@ -147,10 +148,10 @@ internal fun classifyPhoneUseScreen(screen: PhoneScreen?): PhoneUsePolicyDecisio
         }
     }.joinToString(" ").normalizedPolicyText()
 
-    if (visibleElements.any(::looksLikePasswordElement) || containsAny(screenText, passwordTerms)) {
+    if (elements.any(::looksLikePasswordElement) || containsAny(screenText, passwordTerms)) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.PASSWORD)
     }
-    if (visibleElements.any(::looksLikeOtpElement) || containsAny(screenText, otpTerms)) {
+    if (elements.any(::looksLikeOtpElement) || containsAny(screenText, otpTerms)) {
         return PhoneUsePolicyDecision(PhoneUsePolicyTier.HAND_BACK, PhoneUseSensitiveReason.OTP)
     }
     val systemIdentity = appPackages.any(::isSystemUiPackage)

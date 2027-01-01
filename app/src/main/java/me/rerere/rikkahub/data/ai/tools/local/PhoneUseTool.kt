@@ -86,6 +86,7 @@ private val ACTIONS = listOf(
 /** 悬浮窗和通知里显示当前在做哪个动作；参数还在流式输出时解析不出来，返回 null */
 fun phoneUseActionOf(input: String): String? = runCatching {
     Json.parseToJsonElement(input).jsonObject["action"]?.jsonPrimitive?.contentOrNull
+        ?.trim()?.lowercase()?.takeIf { it in ACTIONS }
 }.getOrNull()
 
 /**
@@ -221,6 +222,7 @@ internal fun buildPhoneUseTool(
             )
         },
         needsApproval = session.approval,
+        rejectOnTruncatedOutput = true,
         execute = { session.execute(it.jsonObject) },
     )
 }
@@ -490,6 +492,7 @@ private class PhoneUseSession(
     private suspend fun screenshot(controller: PhoneController, params: JsonObject): List<UIMessagePart> {
         val (screen, bytes) = hidingOverlays {
             // Inspect once after the overlay is gone. Do not replace a prior observation.
+            val sequence = controller.uiChangeSequence ?: return handBackForStaleObservation("screenshot")
             val previous = lastScreen
             val current = previous ?: capture(controller)
             val decision = classifyPhoneUseRequest(params, current)
@@ -497,7 +500,15 @@ private class PhoneUseSession(
             if (previous != null && !controller.isSnapshotCurrent(previous)) {
                 return handBackForStaleObservation("screenshot")
             }
-            current to controller.screenshot(SCREENSHOT_MAX_SIDE)
+            // Android may delay or retry the capture. Discard the bytes before storage or OCR
+            // if even a temporary window appeared, or the observation is no longer current.
+            val jpeg = controller.screenshot(SCREENSHOT_MAX_SIDE)
+            if (!controller.isSnapshotCurrent(current) || controller.uiChangeSequence != sequence ||
+                manager.controller.value !== controller || !isFloatingWindowOn()
+            ) {
+                return handBackForStaleObservation("screenshot")
+            }
+            current to jpeg
         }
         val ocrMode = params.string("ocr")?.trim()?.lowercase() ?: "auto"
         return coroutineScope {
