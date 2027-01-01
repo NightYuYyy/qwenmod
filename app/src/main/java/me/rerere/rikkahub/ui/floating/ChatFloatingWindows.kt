@@ -62,7 +62,6 @@ import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatFloatingTracker
 import me.rerere.rikkahub.service.ChatService
-import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
 import me.rerere.rikkahub.service.InboxState
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
 import me.rerere.rikkahub.vscreen.VirtualScreenManager
@@ -137,9 +136,6 @@ class ChatFloatingWindows(
     }
 
     init {
-        FloatingBallRecordingForegroundService.setCleanup {
-            interruption.cleanup(releaseRecordingService = false)
-        }
         appScope.launch {
             tracker.window.map { it?.expanded }.distinctUntilChanged().collect(::render)
         }

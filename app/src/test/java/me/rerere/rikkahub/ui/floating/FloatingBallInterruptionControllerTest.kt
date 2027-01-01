@@ -1,7 +1,9 @@
 package me.rerere.rikkahub.ui.floating
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -26,16 +28,31 @@ import kotlin.uuid.Uuid
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FloatingBallInterruptionControllerTest {
-    // Only the Android start/stop requests are fake. Admission, token expiry and timeouts run as in the service.
-    private class Service : FloatingBallRecordingLease {
-        val handshake = FloatingBallForegroundStartHandshake()
+    // Only the Android calls are fake. Use the same start, removal and destruction paths as the Service.
+    private class Service {
+        val errors = mutableListOf<String>()
+        val handshake = FloatingBallForegroundStartHandshake { message, _ -> errors += message }
         val starts = mutableListOf<String>()
-        var releases = 0
+        val stops = mutableListOf<Int>()
+        val releases get() = stops.size
+        var foreground = false
+        private var accepted = true
+        private var id = 0
+        val host = handshake.Host(
+            enterForeground = {
+                if (!accepted) throw SecurityException("Microphone rejected")
+                foreground = true
+            },
+            removeForeground = { foreground = false },
+            stopSelfResult = { stops.add(it) },
+            stopService = { error("Unexpected component-wide stop") },
+        )
 
-        override suspend fun acquire() = handshake.acquire(start = { starts += it }, release = ::release)
+        suspend fun acquire(onDestroyed: () -> Unit) = handshake.acquire({ starts += it }, onDestroyed)
 
-        override fun release() {
-            releases++
+        fun deliver(token: String, accepted: Boolean = true): Boolean {
+            this.accepted = accepted
+            return host.onStartCommand(token, ++id)
         }
     }
 
@@ -45,27 +62,36 @@ class FloatingBallInterruptionControllerTest {
         var starts = 0
         var stops = 0
         var disposals = 0
+        var failStart = false
+        var failStop = false
+        var failDispose = false
 
         override fun start(onTranscriptChange: (String) -> Unit) {
             starts++
+            check(!failStart)
             transcript = onTranscriptChange
         }
 
         override fun stop() {
             stops++
+            check(!failStop)
         }
 
         override fun dispose() {
             disposals++
+            check(!failDispose)
         }
     }
 
-    private class Rig(private val scope: TestScope) {
+    private class Rig(private val scope: TestScope, owner: CoroutineScope = scope) {
         val id = Uuid.random()
         var mode = FloatingBallExecutionMode.VIRTUAL_SCREEN
         var permission = true
+        var interactive = true
         val service = Service()
         val recorders = mutableListOf<Recorder>()
+        val errors = mutableListOf<Throwable>()
+        var createRecorder: () -> Recorder? = { Recorder() }
         val stopped = mutableListOf<Uuid>()
         val sent = mutableListOf<Pair<Uuid, String>>()
         val drafts = mutableListOf<Pair<Uuid, String>>()
@@ -73,13 +99,13 @@ class FloatingBallInterruptionControllerTest {
         val notices = mutableListOf<Int>()
         var decision: InputAdmissionDecision = InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
         val controller = FloatingBallInterruptionController(
-            scope = scope,
+            scope = owner,
             currentTarget = { FloatingBallTarget(id, mode) },
             currentMode = { mode },
-            recordingLease = service,
-            isScreenInteractive = { true },
+            acquireRecording = service::acquire,
+            isScreenInteractive = { interactive },
             hasPermission = { permission },
-            createAsr = { Recorder().also { recorders += it } },
+            createAsr = { createRecorder()?.also { recorders += it } },
             stopGeneration = { stopped += it },
             enqueue = { conversation, parts ->
                 sent += conversation to (parts.single() as UIMessagePart.Text).text
@@ -92,6 +118,7 @@ class FloatingBallInterruptionControllerTest {
             strings = { "string-$it" },
             show = { notices += it },
             elapsedRealtime = { scope.testScheduler.currentTime },
+            reportError = { _, error -> errors += error },
         )
         val state get() = controller.state.value
 
@@ -103,7 +130,7 @@ class FloatingBallInterruptionControllerTest {
 
         fun record(): Recorder {
             hold()
-            assertTrue(service.handshake.complete(service.starts.last(), true))
+            assertTrue(service.deliver(service.starts.last()))
             scope.runCurrent()
             return recorders.last()
         }
@@ -146,21 +173,24 @@ class FloatingBallInterruptionControllerTest {
         try {
             r.hold()
             r.controller.onLongPress() // FloatingX and the pointer loop may both report this hold.
-            assertFalse(r.service.handshake.complete("unrelated", true))
+            assertFalse(r.service.deliver("unrelated"))
+            assertFalse(r.service.foreground)
             advanceTimeBy(2_999)
             runCurrent()
             assertTrue(r.recorders.isEmpty())
             val token = r.service.starts.single()
-            assertTrue(r.service.handshake.complete(token, true))
+            assertTrue(r.service.deliver(token))
             runCurrent()
-            assertFalse(r.service.handshake.complete(token, true))
+            assertFalse(r.service.deliver(token))
+            assertTrue(r.service.foreground)
             assertEquals(0, startsAtTtsStop)
             assertEquals(1, r.recorders.single().starts)
             assertEquals(FloatingBallPhase.RECORDING, r.state.phase)
             r.controller.onPointerCancel()
             assertEquals(1, r.recorders.single().stops)
             assertEquals(1, r.recorders.single().disposals)
-            assertEquals(1, r.service.releases)
+            assertEquals(listOf(1, 3), r.service.stops)
+            assertFalse(r.service.foreground)
         } finally {
             registration.close()
         }
@@ -178,11 +208,13 @@ class FloatingBallInterruptionControllerTest {
         r.permission = true
         r.hold()
         val token = r.service.starts.single()
-        assertTrue(r.service.handshake.complete(token, false))
+        assertFalse(r.service.deliver(token, accepted = false))
+        assertEquals(1, r.service.releases)
+        assertFalse(r.service.foreground)
         runCurrent()
         assertEquals(FloatingBallPhase.ERROR, r.state.phase)
         assertEquals(R.string.floating_ball_recording_service_failed, r.notices.last())
-        assertFalse(r.service.handshake.complete(token, true))
+        assertFalse(r.service.deliver(token))
         assertTrue(r.recorders.isEmpty())
         assertFalse(r.controller.onPointerUp())
     }
@@ -194,16 +226,18 @@ class FloatingBallInterruptionControllerTest {
         val expired = r.service.starts.single()
         advanceTimeBy(3_000)
         runCurrent()
-        assertEquals(1, r.service.releases)
+        assertFalse(r.service.foreground)
         assertEquals(R.string.floating_ball_recording_service_failed, r.notices.single())
         assertFalse(r.controller.onPointerUp())
 
         r.hold()
-        assertFalse(r.service.handshake.complete(expired, true))
+        assertFalse(r.service.deliver(expired))
+        assertEquals(1, r.service.releases)
+        assertFalse(r.service.foreground)
         advanceTimeBy(800)
         runCurrent()
         assertTrue(r.recorders.isEmpty())
-        assertTrue(r.service.handshake.complete(r.service.starts.last(), true))
+        assertTrue(r.service.deliver(r.service.starts.last()))
         runCurrent()
         assertEquals(1, r.recorders.single().starts)
         assertEquals(1, r.service.releases)
@@ -217,11 +251,12 @@ class FloatingBallInterruptionControllerTest {
         val token = r.service.starts.single()
         assertFalse(r.controller.onPointerUp())
         runCurrent()
+        assertFalse(r.service.deliver(token))
         assertEquals(1, r.service.releases)
-        assertFalse(r.service.handshake.complete(token, true))
+        assertFalse(r.service.foreground)
 
         r.hold()
-        assertTrue(r.service.handshake.complete(r.service.starts.last(), true))
+        assertTrue(r.service.deliver(r.service.starts.last()))
         r.controller.onPointerCancel()
         advanceTimeBy(4_000)
         runCurrent()
@@ -234,7 +269,8 @@ class FloatingBallInterruptionControllerTest {
     fun destroyedServiceDisposesCaptureWithoutStartingAnotherStopRequest() = runTest {
         val r = Rig(this)
         val old = r.record()
-        r.controller.cleanup(releaseRecordingService = false)
+        r.service.host.onDestroy()
+        assertFalse(r.service.foreground)
         assertEquals(1, old.stops)
         assertEquals(1, old.disposals)
         assertEquals(0, r.service.releases)
@@ -270,6 +306,158 @@ class FloatingBallInterruptionControllerTest {
         assertTrue(r.sent.isEmpty())
         assertTrue(r.drafts.isEmpty())
         r.controller.onPointerCancel()
+    }
+
+    @Test
+    fun losingPermissionOrLockingWhileWaitingClosesTheLeaseWithoutConstructingAsr() = runTest {
+        val r = Rig(this)
+        r.hold()
+        r.permission = false
+        assertTrue(r.service.deliver(r.service.starts.last()))
+        runCurrent()
+        assertEquals(R.string.floating_ball_mic_permission, r.notices.single())
+        assertFalse(r.service.foreground)
+        r.permission = true
+        r.hold()
+        r.interactive = false
+        assertTrue(r.service.deliver(r.service.starts.last()))
+        runCurrent()
+        assertEquals(R.string.floating_ball_screen_locked, r.notices.last())
+        assertTrue(r.recorders.isEmpty())
+        assertEquals(2, r.service.releases)
+        assertFalse(r.service.foreground)
+    }
+
+    @Test
+    fun cancellingOutsideTheBubbleDuringAdmissionDoesNotStartAsrOnLateDelivery() = runTest {
+        val r = Rig(this)
+        r.hold()
+        r.controller.onPointerMove(180f, 0f)
+        assertEquals(FloatingBallPhase.CANCEL_PENDING, r.state.phase)
+        assertFalse(r.controller.onPointerUp())
+        assertFalse(r.service.deliver(r.service.starts.single()))
+        runCurrent()
+        assertEquals(1, r.service.releases)
+        assertFalse(r.service.foreground)
+        assertTrue(r.recorders.isEmpty())
+        assertEquals(FloatingBallPhase.CANCELLED, r.state.phase)
+    }
+
+    @Test
+    fun scopeCancellationReleasesAnActiveOrFinalizingRecorder() = runTest {
+        for (finish in listOf(false, true)) {
+            val job = Job()
+            val r = Rig(this, CoroutineScope(coroutineContext + job))
+            val recorder = r.record()
+            if (finish) {
+                assertFalse(r.controller.onPointerUp())
+                runCurrent()
+            }
+            job.cancel()
+            runCurrent()
+            assertEquals(1, recorder.stops)
+            assertEquals(1, recorder.disposals)
+            assertEquals(1, r.service.releases)
+            assertFalse(r.service.foreground)
+            assertTrue(r.drafts.isEmpty())
+            assertTrue(r.sent.isEmpty())
+        }
+    }
+
+    @Test
+    fun asrConstructionFailureOrMissingConfigurationClosesTheAdmittedLease() = runTest {
+        val r = Rig(this)
+        r.createRecorder = { error("bad config") }
+        r.hold()
+        assertTrue(r.service.deliver(r.service.starts.last()))
+        runCurrent()
+        assertEquals(R.string.floating_ball_asr_failed, r.notices.single())
+        assertEquals(1, r.errors.size)
+        assertFalse(r.service.foreground)
+        r.createRecorder = { null }
+        r.hold()
+        assertTrue(r.service.deliver(r.service.starts.last()))
+        runCurrent()
+        assertEquals(R.string.floating_ball_asr_setup, r.notices.last())
+        assertEquals(2, r.service.releases)
+        assertFalse(r.service.foreground)
+        assertTrue(r.recorders.isEmpty())
+    }
+
+    @Test
+    fun failedStartStopAndDisposeAreReportedAndCannotStrandTheService() = runTest {
+        val r = Rig(this)
+        r.createRecorder = {
+            Recorder().apply {
+                failStart = true
+                failStop = true
+                failDispose = true
+            }
+        }
+        val recorder = r.record()
+        assertEquals(1, recorder.stops)
+        assertEquals(1, recorder.disposals)
+        assertEquals(3, r.errors.size)
+        assertEquals(R.string.floating_ball_asr_failed, r.notices.single())
+        assertFalse(r.service.foreground)
+        assertEquals(1, r.service.releases)
+        r.createRecorder = { Recorder() }
+        val retry = r.record()
+        assertEquals(1, retry.starts)
+        assertTrue(r.service.foreground)
+        r.controller.onPointerCancel()
+        assertEquals(2, r.service.releases)
+    }
+
+    @Test
+    fun providerFailureWhileHeldReleasesBeforeWritingThePartialDraft() = runTest {
+        val r = Rig(this)
+        val recorder = r.record()
+        recorder.state.value = ASRState(transcript = "keep", errorMessage = "lost connection")
+        runCurrent()
+        assertFalse(r.service.foreground)
+        assertEquals(1, recorder.stops)
+        assertEquals(1, recorder.disposals)
+        assertEquals(1, r.service.releases)
+        r.service.host.onDestroy()
+        assertFalse(r.controller.onPointerUp())
+        r.assertPendingDraft("keep", FloatingBallPhase.TRANSCRIBING)
+        r.saved.complete(false)
+        r.assertRetainedError("keep")
+    }
+
+    @Test
+    fun cancellingDuringAdmissionThenRetryingWithoutAnEventLoopTurnKeepsTheNewHold() = runTest {
+        val r = Rig(this)
+        r.hold()
+        val old = r.service.starts.single()
+        assertTrue(r.service.deliver(old))
+        r.controller.onPointerCancel()
+        val retry = r.record()
+        assertFalse(r.service.deliver(old))
+        assertTrue(r.service.foreground)
+        assertEquals(1, r.recorders.size)
+        assertEquals(0, retry.disposals)
+        r.controller.onPointerCancel()
+        assertEquals(1, retry.disposals)
+        assertEquals(listOf(1, 3), r.service.stops)
+    }
+
+    @Test
+    fun stopFailureKeepsPartialTextAndReleasesBeforeAWriteCompletes() = runTest {
+        val r = Rig(this)
+        val recorder = r.record()
+        recorder.transcript("keep")
+        recorder.failStop = true
+        assertFalse(r.controller.onPointerUp())
+        runCurrent()
+        assertEquals(1, r.errors.size)
+        assertEquals(1, recorder.stops)
+        assertEquals(1, recorder.disposals)
+        assertFalse(r.service.foreground)
+        r.assertPendingDraft("keep", FloatingBallPhase.TRANSCRIBING)
+        r.saved.complete(false)
+        r.assertRetainedError("keep")
     }
 
     @Test
@@ -372,6 +560,8 @@ class FloatingBallInterruptionControllerTest {
     fun rejectedFinalReportsDraftedOnlyAfterSuccessfulWrite() = runTest {
         val r = Rig(this)
         r.releaseWithFinal("change course")
+        assertFalse(r.service.foreground)
+        r.service.host.onDestroy()
         assertEquals(listOf(r.id to "change course"), r.sent)
         r.assertPendingDraft("change course", FloatingBallPhase.CONFIRMING)
         r.saved.complete(true)

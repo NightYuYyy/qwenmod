@@ -6,13 +6,17 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
+import androidx.annotation.MainThread
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeoutOrNull
+import me.rerere.common.android.RedactedLog
 import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.R
 import java.util.UUID
@@ -20,134 +24,205 @@ import java.util.UUID
 private const val TAG = "FloatingBallRecordingFgs"
 private const val START_HANDSHAKE_TIMEOUT_MILLIS = 3_000L
 
-/** Coordinates the asynchronous startForeground callback with the recording admission path. */
-internal class FloatingBallForegroundStartHandshake {
-    private val pending = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
-
-    fun register(token: String): CompletableDeferred<Boolean> =
-        CompletableDeferred<Boolean>().also { pending[token] = it }
-
-    fun complete(token: String?, enteredForeground: Boolean): Boolean =
-        token != null && pending.remove(token)?.complete(enteredForeground) == true
-
-    suspend fun acquire(start: (String) -> Unit, release: () -> Unit): Boolean {
+/**
+ * AppScope, pointer events and Service callbacks all run on the main thread. Each hold gets
+ * its own lease. Only its owner can release it or receive an unexpected destruction callback.
+ */
+@MainThread
+internal class FloatingBallForegroundStartHandshake(
+    private val report: (String, Throwable?) -> Unit = { message, error -> RedactedLog.e(TAG, message, error) },
+) {
+    private class Request(val job: Job, val onDestroyed: () -> Unit) {
         val token = UUID.randomUUID().toString()
-        val result = register(token)
-        try {
-            start(token)
-            return withTimeoutOrNull(START_HANDSHAKE_TIMEOUT_MILLIS) { result.await() } ?: run {
-                // A late service callback must not leave an orphaned foreground notification.
-                release()
-                false
+        val ready = CompletableDeferred<Boolean>()
+        var host: Host? = null
+        var admitted = false
+    }
+
+    private var current: Request? = null
+
+    suspend fun acquire(start: (String) -> Unit, onDestroyed: () -> Unit): AutoCloseable? {
+        // A cancelled waiter may still have its finally block queued behind this retry.
+        current?.let {
+            if (it.admitted || it.job.isActive) {
+                report("Microphone service already requested", null)
+                return null
             }
+            release(it)
+        }
+        val request = Request(currentCoroutineContext().job, onDestroyed)
+        current = request
+        try {
+            start(request.token)
+            val entered = withTimeoutOrNull(START_HANDSHAKE_TIMEOUT_MILLIS) { request.ready.await() }
+            if (entered == null) report("Microphone foreground acknowledgement timed out", null)
+            if (entered != true || current !== request) return null
+            request.admitted = true
+            return AutoCloseable { release(request) }
         } catch (error: CancellationException) {
-            release()
             throw error
+        } catch (error: Exception) {
+            report("Unable to start microphone foreground service", error)
+            return null
         } finally {
-            pending.remove(token)
+            if (!request.admitted) release(request)
+        }
+    }
+
+    private fun release(request: Request) {
+        if (current !== request) return
+        current = null
+        // Before onStartCommand, invalidate only. Android still requires a foreground transition
+        // for the submitted start. A late delivery pairs that transition with immediate teardown.
+        request.host?.stop()
+    }
+
+    /** One per Android Service instance. A delayed onDestroy must never tear down its replacement. */
+    inner class Host(
+        private val enterForeground: () -> Unit,
+        private val removeForeground: () -> Unit,
+        private val stopSelfResult: (Int) -> Boolean,
+        private val stopService: () -> Boolean,
+    ) {
+        private var lastStartId = 0
+
+        fun onStartCommand(token: String?, startId: Int): Boolean {
+            lastStartId = maxOf(lastStartId, startId)
+            val request = current
+            // A duplicate or stale command on a live instance only advances Android's start ID.
+            if (request?.host != null) {
+                if (request.host !== this) stopInstance()
+                return false
+            }
+            try {
+                enterForeground()
+            } catch (error: Exception) {
+                report("Unable to enter microphone foreground mode", error)
+                val rejected = request?.takeIf { it.token == token && current === it }
+                if (rejected != null) current = null
+                stop()
+                rejected?.ready?.complete(false)
+                return false
+            }
+            if (request == null || request.token != token || current !== request || !request.job.isActive) {
+                stop()
+                return false
+            }
+            request.host = this
+            request.ready.complete(true)
+            return true
+        }
+
+        fun stop() {
+            removeNotification()
+            stopInstance()
+        }
+
+        private fun stopInstance() {
+            try {
+                if (!stopSelfResult(lastStartId)) {
+                    // Never fall back to a component-wide stop when Android knows about a newer start.
+                    report("Microphone service start $lastStartId was superseded or already stopped", null)
+                }
+            } catch (error: Exception) {
+                report("Unable to stop microphone service start $lastStartId", error)
+                if (current == null) {
+                    try {
+                        if (!stopService()) report("No microphone service to stop", null)
+                    } catch (fallback: Exception) {
+                        report("Direct microphone service stop failed", fallback)
+                    }
+                }
+            }
+        }
+
+        fun onTimeout(startId: Int) {
+            if (startId == lastStartId) interrupt(stopRequested = true)
+        }
+
+        fun onDestroy() = interrupt(stopRequested = false)
+
+        private fun interrupt(stopRequested: Boolean) {
+            val request = current ?: return
+            if (request.host !== this) return
+            current = null
+            if (stopRequested) stop() else removeNotification()
+            report("Microphone foreground service destroyed during recording", null)
+            if (request.admitted) request.onDestroyed()
+        }
+
+        private fun removeNotification() {
+            try {
+                removeForeground()
+            } catch (error: Exception) {
+                report("Unable to remove microphone foreground notification", error)
+            }
         }
     }
 }
 
-internal const val FLOATING_BALL_RECORDING_NOTIFICATION_ID = 2004
-
 /** Keeps microphone capture eligible while the floating ball is used over another app. */
 class FloatingBallRecordingForegroundService : Service() {
     companion object {
-        private const val ACTION_START = "me.rerere.rikkahub.action.FLOATING_BALL_RECORDING_START"
-        private const val ACTION_STOP = "me.rerere.rikkahub.action.FLOATING_BALL_RECORDING_STOP"
         private const val EXTRA_START_TOKEN = "start_token"
-        private val startHandshake = FloatingBallForegroundStartHandshake()
+        private val handshake = FloatingBallForegroundStartHandshake()
+        const val NOTIFICATION_ID = 2004
 
-        const val NOTIFICATION_ID = FLOATING_BALL_RECORDING_NOTIFICATION_ID
-        private var cleanup: (() -> Unit)? = null
-
-        fun setCleanup(callback: (() -> Unit)?) {
-            cleanup = callback
-        }
-
-        suspend fun acquire(context: Context): Boolean = startHandshake.acquire(
+        @MainThread
+        internal suspend fun acquire(context: Context, onDestroyed: () -> Unit): AutoCloseable? = handshake.acquire(
             start = { token ->
-                runCatching {
-                    ContextCompat.startForegroundService(
-                        context,
-                        Intent(context, FloatingBallRecordingForegroundService::class.java)
-                            .setAction(ACTION_START)
-                            .putExtra(EXTRA_START_TOKEN, token),
-                    )
-                }.onFailure {
-                    Log.e(TAG, "Unable to start microphone foreground service", it)
-                    startHandshake.complete(token, false)
-                }
+                val intent = Intent(context, FloatingBallRecordingForegroundService::class.java)
+                    .putExtra(EXTRA_START_TOKEN, token)
+                checkNotNull(ContextCompat.startForegroundService(context, intent)) { "Microphone service missing" }
             },
-            release = { release(context) },
+            onDestroyed = onDestroyed,
         )
-
-        fun release(context: Context) {
-            runCatching {
-                context.startService(
-                    Intent(context, FloatingBallRecordingForegroundService::class.java).setAction(ACTION_STOP),
-                )
-            }.onFailure { Log.e(TAG, "Unable to stop microphone foreground service", it) }
-        }
     }
 
-    private var foreground = false
+    private val host = handshake.Host(
+        enterForeground = ::enterForeground,
+        removeForeground = { stopForeground(STOP_FOREGROUND_REMOVE) },
+        stopSelfResult = ::stopSelfResult,
+        stopService = { stopService(Intent(this, FloatingBallRecordingForegroundService::class.java)) },
+    )
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopService()
-        } else {
-            val enteredForeground = startForegroundSafely(startId)
-            startHandshake.complete(intent?.getStringExtra(EXTRA_START_TOKEN), enteredForeground)
-        }
+        host.onStartCommand(intent?.getStringExtra(EXTRA_START_TOKEN), startId)
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        // ACTION_STOP already released capture. Its later destruction must not cancel confirmation
-        // or draft persistence, and a rejected start must report its own admission error.
-        if (foreground) cleanup?.invoke()
-        stopService()
-        super.onDestroy()
-    }
-
-    private fun startForegroundSafely(startId: Int): Boolean {
         try {
-            val notification = NotificationCompat.Builder(this, CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_stat_rikkahub)
-                .setContentTitle(getString(R.string.app_name))
-                .setContentText(getString(R.string.floating_ball_recording))
-                .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .build()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ServiceCompat.startForeground(
-                    this,
-                    FLOATING_BALL_RECORDING_NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-                )
-            } else {
-                startForeground(FLOATING_BALL_RECORDING_NOTIFICATION_ID, notification)
-            }
-            foreground = true
-            return true
-        } catch (error: Throwable) {
-            Log.e(TAG, "Unable to enter microphone foreground mode", error)
-            stopSelf(startId)
-            return false
+            host.onDestroy()
+        } finally {
+            super.onDestroy()
         }
     }
 
-    private fun stopService() {
-        if (foreground) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            foreground = false
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        host.onTimeout(startId)
+    }
+
+    private fun enterForeground() {
+        val notification = NotificationCompat.Builder(this, CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_rikkahub)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.floating_ball_recording))
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
         }
-        stopSelf()
     }
 }

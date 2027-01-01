@@ -181,14 +181,24 @@ class FloatingBallInterruptionTest {
 
     @Test
     fun recordingForegroundHandshakeReportsOnlyTheServiceResult() = runBlocking {
-        val handshake = FloatingBallForegroundStartHandshake()
-        val entered = handshake.register("entered")
-        handshake.complete("entered", true)
-        assertTrue(entered.await())
-
-        val rejected = handshake.register("rejected")
-        handshake.complete("rejected", false)
-        assertFalse(rejected.await())
+        val errors = mutableListOf<Throwable?>()
+        val handshake = FloatingBallForegroundStartHandshake { _, error -> errors += error }
+        var accepted = true
+        val stopped = mutableListOf<Int>()
+        val host = handshake.Host(
+            enterForeground = { if (!accepted) throw SecurityException() },
+            removeForeground = {},
+            stopSelfResult = { stopped.add(it) },
+            stopService = { error("Unexpected component-wide stop") },
+        )
+        val entered = handshake.acquire({ host.onStartCommand(it, 1) }, {})
+        assertTrue(entered != null)
+        entered?.close()
+        accepted = false
+        val rejected = handshake.acquire({ host.onStartCommand(it, 2) }, {})
+        assertNull(rejected)
+        assertTrue(errors.single() is SecurityException)
+        assertEquals(listOf(1, 2), stopped)
     }
 
     @Test

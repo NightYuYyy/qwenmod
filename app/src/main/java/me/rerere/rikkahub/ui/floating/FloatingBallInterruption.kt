@@ -16,12 +16,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.asr.ASRController
 import me.rerere.asr.ASRState
+import me.rerere.common.android.RedactedLog
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
@@ -91,16 +95,6 @@ internal fun floatingBallClearIsCurrent(
     capturedPhase: FloatingBallPhase,
     currentPhase: FloatingBallPhase,
 ): Boolean = capturedGeneration == currentGeneration && capturedPhase == currentPhase
-
-internal interface FloatingBallRecordingLease {
-    suspend fun acquire(): Boolean
-    fun release()
-}
-
-internal class DefaultFloatingBallRecordingLease(private val context: Context) : FloatingBallRecordingLease {
-    override suspend fun acquire(): Boolean = FloatingBallRecordingForegroundService.acquire(context)
-    override fun release() = FloatingBallRecordingForegroundService.release(context)
-}
 
 /** Pure gesture arbitration with a real slide-out cancel region. */
 internal class FloatingBallGestureArbiter(
@@ -276,6 +270,10 @@ internal class FloatingBallGestureArbiter(
         if (phase == FloatingBallPhase.TRANSCRIBING) phase = FloatingBallPhase.CONFIRMING
     }
 
+    fun providerFailed() {
+        if (phase == FloatingBallPhase.RECORDING) phase = FloatingBallPhase.TRANSCRIBING
+    }
+
     fun confirmSent() {
         phase = FloatingBallPhase.SENT
         target = null
@@ -304,7 +302,7 @@ internal class FloatingBallInterruptionController(
     private val scope: CoroutineScope,
     private val currentTarget: () -> FloatingBallTarget?,
     private val currentMode: () -> FloatingBallExecutionMode,
-    private val recordingLease: FloatingBallRecordingLease,
+    private val acquireRecording: suspend (onDestroyed: () -> Unit) -> AutoCloseable?,
     private val isScreenInteractive: () -> Boolean,
     private val hasPermission: () -> Boolean,
     private val createAsr: () -> ASRController?,
@@ -314,6 +312,9 @@ internal class FloatingBallInterruptionController(
     private val strings: (Int) -> String,
     private val show: (Int) -> Unit,
     private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
+    private val reportError: (String, Throwable) -> Unit = { message, error ->
+        RedactedLog.e("FloatingBallRecording", message, error)
+    },
 ) {
     constructor(
         context: Context,
@@ -327,7 +328,7 @@ internal class FloatingBallInterruptionController(
         scope = scope,
         currentTarget = currentTarget,
         currentMode = currentMode,
-        recordingLease = DefaultFloatingBallRecordingLease(context),
+        acquireRecording = { FloatingBallRecordingForegroundService.acquire(context, it) },
         isScreenInteractive = {
             val keyguard = context.getSystemService(KeyguardManager::class.java)
             val power = context.getSystemService(PowerManager::class.java)
@@ -360,10 +361,14 @@ internal class FloatingBallInterruptionController(
     private val mutableState = MutableStateFlow(FloatingBallInteractionState())
     val state: StateFlow<FloatingBallInteractionState> = mutableState.asStateFlow()
 
-    private var recorder: ASRController? = null
-    private var stopRequested = false
-    private var startJob: Job? = null
-    private var transcribeJob: Job? = null
+    private class Recording(val lease: AutoCloseable) {
+        var asr: ASRController? = null
+        var stopRequested = false
+    }
+
+    @Volatile
+    private var recording: Recording? = null
+    private var recordingJob: Job? = null
     private var confirmationJob: Job? = null
     private var clearJob: Job? = null
     private var generation = 0L
@@ -439,10 +444,10 @@ internal class FloatingBallInterruptionController(
         show(R.string.floating_ball_rerecord)
     }
 
-    fun cleanup(releaseRecordingService: Boolean = true) {
+    fun cleanup() {
         generation++
         confirmationJob?.cancel()
-        cancelRecorder(releaseRecordingService)
+        cancelRecorder()
         arbiter.confirmCancelled()
         resetState()
     }
@@ -483,7 +488,7 @@ internal class FloatingBallInterruptionController(
                 show(R.string.floating_ball_stopped)
                 scheduleClear()
             }
-            is FloatingBallGestureArbiter.Effect.FinishRecording -> finishRecording(effect.target)
+            is FloatingBallGestureArbiter.Effect.FinishRecording -> finishRecording()
             FloatingBallGestureArbiter.Effect.CancelRecording -> {
                 cancelRecorder()
                 confirmationJob?.cancel()
@@ -510,102 +515,101 @@ internal class FloatingBallInterruptionController(
 
     private fun startRecording(target: FloatingBallTarget) {
         clearJob?.cancel()
-        if (recorder != null || transcribeJob?.isActive == true) return
+        if (recordingJob?.isActive == true) return
         val capturedGeneration = generation
-        startJob = scope.launch {
+        recordingJob = scope.launch {
             if (!hasPermission()) {
-                if (capturedGeneration == generation && arbiter.phase() == FloatingBallPhase.RECORDING) {
-                    failRecording(R.string.floating_ball_mic_permission)
-                }
+                failRecording(R.string.floating_ball_mic_permission)
                 return@launch
             }
 
             // The service acknowledgement is the admission gate. Never construct AudioRecord
             // before Android confirms the microphone foreground type was accepted.
-            if (!recordingLease.acquire()) {
-                if (capturedGeneration == generation && arbiter.phase() == FloatingBallPhase.RECORDING) {
-                    failRecording(R.string.floating_ball_recording_service_failed)
+            val lease = acquireRecording {
+                if (generation == capturedGeneration) {
+                    cleanup()
+                    show(R.string.floating_ball_recording_service_failed)
                 }
+            }
+            if (lease == null) {
+                if (capturedGeneration == generation) failRecording(R.string.floating_ball_recording_service_failed)
                 return@launch
             }
-            if (capturedGeneration != generation || arbiter.phase() != FloatingBallPhase.RECORDING) {
-                recordingLease.release()
+            if (capturedGeneration != generation || !isHolding()) {
+                lease.close()
                 return@launch
             }
 
-            val asr = runCatching { createAsr() }.getOrElse {
-                recordingLease.release()
-                failRecording(R.string.floating_ball_asr_failed)
-                return@launch
-            } ?: run {
-                recordingLease.release()
-                failRecording(R.string.floating_ball_asr_setup)
-                return@launch
-            }
-            recorder = asr
-            stopRequested = false
-            mutableState.value = mutableState.value.copy(
-                phase = FloatingBallPhase.RECORDING,
-                mode = target.mode,
-                conversationId = target.conversationId,
-                transcript = "",
-                message = strings(R.string.floating_ball_recording),
-                cancelPending = false,
-            )
-            try {
-                // Floating-ball ASR deliberately does not request audio focus, so it does not
-                // pause the foreground app or change Bluetooth routing. Stop this app's active
-                // TTS playback first to prevent its own speech from entering the microphone.
+            val active = Recording(lease)
+            recording = active
+            val result = try {
+                // Lock and permission state can change while Android is promoting the service.
+                if (!isScreenInteractive()) {
+                    failRecording(R.string.floating_ball_screen_locked)
+                    return@launch
+                }
+                if (!hasPermission()) {
+                    failRecording(R.string.floating_ball_mic_permission)
+                    return@launch
+                }
+                val asr = createAsr() ?: run {
+                    failRecording(R.string.floating_ball_asr_setup)
+                    return@launch
+                }
+                active.asr = asr
+                if (arbiter.phase() == FloatingBallPhase.RECORDING) {
+                    mutableState.value = mutableState.value.copy(
+                        phase = FloatingBallPhase.RECORDING,
+                        message = strings(R.string.floating_ball_recording),
+                    )
+                }
+                // Stop this app's speech without taking focus or changing the foreground app's route.
                 TtsPlaybackInterlock.stopPlayback()
                 asr.start { text ->
-                    if (recorder !== asr) return@start
-                    if (arbiter.phase() == FloatingBallPhase.RECORDING ||
-                        arbiter.phase() == FloatingBallPhase.CANCEL_PENDING) {
-                        mutableState.value = mutableState.value.copy(transcript = text)
+                    // Provider callbacks can arrive off the main thread, including after a retry.
+                    mutableState.update { latest ->
+                        val capturing = latest.phase == FloatingBallPhase.RECORDING ||
+                            latest.phase == FloatingBallPhase.CANCEL_PENDING
+                        if (recording === active && capturing) latest.copy(transcript = text) else latest
                     }
                 }
-            } catch (error: Throwable) {
-                cancelRecorder()
-                if (capturedGeneration == generation && arbiter.phase() == FloatingBallPhase.RECORDING) {
-                    failRecording(R.string.floating_ball_asr_failed)
-                }
-            }
-        }
-    }
 
-    private fun finishRecording(target: FloatingBallTarget) {
-        if (transcribeJob?.isActive == true) return
-        val asr = recorder ?: run {
-            startJob?.cancel()
-            arbiter.confirmCancelled()
-            resetState()
-            return
-        }
-        mutableState.value = mutableState.value.copy(
-            phase = FloatingBallPhase.TRANSCRIBING,
-            message = strings(R.string.floating_ball_transcribing),
-            cancelPending = false,
-        )
-        val capturedGeneration = generation
-        transcribeJob = scope.launch {
-            val beforeStop = mutableState.value.transcript
-            val current = runCatching {
-                stopRequested = true
-                asr.stop()
-                withTimeoutOrNull(15_000L) {
-                    asr.state.first { it.voiceTurn.isComplete || it.errorMessage != null }
+                // Providers can fail asynchronously while the finger is still down.
+                val last = combine(asr.state, state) { provider, interaction ->
+                    provider.takeIf { it.errorMessage != null || interaction.phase == FloatingBallPhase.TRANSCRIBING }
+                }.filterNotNull().first()
+                if (arbiter.phase() == FloatingBallPhase.CANCEL_PENDING) {
+                    apply(arbiter.cancel())
+                    return@launch
                 }
-            }.getOrNull()
-            // Cancellation already disposed this recorder and may have started another one.
-            if (recorder !== asr) return@launch
-            val providerError = current?.errorMessage
-            val finalText = current?.let(::floatingBallCompletedText).orEmpty()
-            val partialText = (current ?: asr.state.value).transcript.trim().ifEmpty { beforeStop.trim() }
-            runCatching { asr.dispose() }
-            recorder = null
-            recordingLease.release()
+                if (last.errorMessage != null) {
+                    arbiter.providerFailed()
+                    showTranscribing()
+                    last
+                } else {
+                    active.stopRequested = true
+                    asr.stop()
+                    withTimeoutOrNull(15_000L) {
+                        asr.state.first { it.voiceTurn.isComplete || it.errorMessage != null }
+                    } ?: ASRState(transcript = asr.state.value.transcript)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                reportError("Unable to record or finalize speech", error)
+                if (arbiter.phase() != FloatingBallPhase.TRANSCRIBING) {
+                    failRecording(R.string.floating_ball_asr_failed)
+                    return@launch
+                }
+                ASRState(transcript = mutableState.value.transcript, errorMessage = "ASR stopped unexpectedly")
+            } finally {
+                // Also runs when AppScope is cancelled or ASR construction/start/stop fails.
+                disposeRecording(active)
+            }
             if (capturedGeneration != generation || arbiter.phase() != FloatingBallPhase.TRANSCRIBING) return@launch
-            if (providerError != null || current == null || finalText.isBlank()) {
+            val finalText = floatingBallCompletedText(result)
+            if (finalText == null) {
+                val partialText = result.transcript.trim().ifEmpty { mutableState.value.transcript.trim() }
                 if (partialText.isNotBlank()) {
                     mutableState.value = mutableState.value.copy(transcript = partialText)
                     val saved = persistDraft(target.conversationId, partialText)
@@ -619,7 +623,7 @@ internal class FloatingBallInterruptionController(
                     }
                 }
                 failRecording(
-                    if (providerError != null) {
+                    if (result.errorMessage != null) {
                         R.string.floating_ball_asr_failed
                     } else {
                         R.string.floating_ball_asr_timeout
@@ -638,6 +642,27 @@ internal class FloatingBallInterruptionController(
             confirmationJob?.cancel()
             confirmationJob = launchConfirmation(target, finalText, timeout, capturedGeneration)
         }
+    }
+
+    private fun isHolding() = arbiter.phase() == FloatingBallPhase.RECORDING ||
+        arbiter.phase() == FloatingBallPhase.CANCEL_PENDING
+
+    private fun finishRecording() {
+        if (recording == null) {
+            cancelRecorder()
+            arbiter.confirmCancelled()
+            resetState()
+            return
+        }
+        showTranscribing()
+    }
+
+    private fun showTranscribing() {
+        mutableState.value = mutableState.value.copy(
+            phase = FloatingBallPhase.TRANSCRIBING,
+            message = strings(R.string.floating_ball_transcribing),
+            cancelPending = false,
+        )
     }
 
     private fun launchConfirmation(target: FloatingBallTarget, text: String, timeout: Long, capturedGeneration: Long) =
@@ -754,17 +779,26 @@ internal class FloatingBallInterruptionController(
         false
     }
 
-    private fun cancelRecorder(releaseRecordingService: Boolean = true) {
-        startJob?.cancel()
-        startJob = null
-        transcribeJob?.cancel()
-        transcribeJob = null
-        val asr = recorder ?: return
-        recorder = null
-        // During finalization stop() has already flushed the provider's last audio frame.
-        if (!stopRequested) runCatching { asr.stop() }
-        runCatching { asr.dispose() }
-        if (releaseRecordingService) recordingLease.release()
+    private fun cancelRecorder() {
+        recordingJob?.cancel()
+        recordingJob = null
+        recording?.let(::disposeRecording)
+    }
+
+    private fun disposeRecording(active: Recording) {
+        if (recording !== active) return
+        recording = null
+        try {
+            active.asr?.let { asr ->
+                // During finalization stop() has already flushed the provider's last audio frame.
+                if (!active.stopRequested) {
+                    runCatching { asr.stop() }.onFailure { reportError("Unable to stop recording", it) }
+                }
+                runCatching { asr.dispose() }.onFailure { reportError("Unable to dispose recorder", it) }
+            }
+        } finally {
+            active.lease.close()
+        }
     }
 
     private fun scheduleClear() {
