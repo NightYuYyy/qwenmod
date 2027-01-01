@@ -1,8 +1,12 @@
 package me.rerere.rikkahub.data
 
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
+import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.overlayTestStrings
+import me.rerere.rikkahub.service.BehaviorDiaryReceiver
 import me.rerere.rikkahub.service.BehaviorDiaryScheduler
 import me.rerere.rikkahub.service.buildBehaviorDiaryPrompt
 import me.rerere.rikkahub.service.chooseBehaviorDiaryTarget
@@ -12,6 +16,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -126,10 +131,40 @@ class BehaviorDiaryTest {
     }
 
     @Test
+    fun fallBackOverlapUsesOnlyTheFirstOccurrenceOfTheConfiguredTime() {
+        val zone = ZoneId.of("America/New_York")
+        val now = Instant.parse("2027-11-07T05:00:00Z").toEpochMilli()
+        val first = BehaviorDiaryScheduler.nextSchedule(now, 90, zone)
+        val next = BehaviorDiaryScheduler.nextSchedule(first.triggerAt, 90, zone)
+        assertEquals(Instant.parse("2027-11-07T05:30:00Z"), Instant.ofEpochMilli(first.triggerAt))
+        assertEquals(Instant.parse("2027-11-08T06:30:00Z"), Instant.ofEpochMilli(next.triggerAt))
+    }
+
+    @Test
+    fun alarmRegistrationUsesExactWhenAllowedAndFallsBackOnceWhenDeniedOrRevoked() {
+        val calls = mutableListOf<String>()
+        BehaviorDiaryScheduler.scheduleAlarm({ true }, { calls += "exact" }, { calls += "inexact" })
+        assertEquals(listOf("exact"), calls)
+        calls.clear()
+        BehaviorDiaryScheduler.scheduleAlarm({ false }, { calls += "exact" }, { calls += "inexact" })
+        assertEquals(listOf("inexact"), calls)
+        calls.clear()
+        BehaviorDiaryScheduler.scheduleAlarm(
+            canScheduleExact = { true },
+            exact = {
+                calls += "exact"
+                throw SecurityException("revoked")
+            },
+            inexact = { calls += "inexact" },
+        )
+        assertEquals(listOf("exact", "inexact"), calls)
+    }
+
+    @Test
     fun aDelayedAlarmCannotOverwriteTodaysSkipOrSendGuard() {
         val today = LocalDate.of(2027, 1, 1)
-        assertFalse(shouldDeliverBehaviorDiary(today, today.minusDays(1), lastSentDate = today))
-        assertFalse(shouldDeliverBehaviorDiary(today, today.plusDays(1), lastSentDate = null))
+        assertFalse(shouldDeliverBehaviorDiary(today, today.minusDays(1), lastProcessedDate = today))
+        assertFalse(shouldDeliverBehaviorDiary(today, today.plusDays(1), lastProcessedDate = null))
     }
 
     @Test
@@ -157,19 +192,19 @@ class BehaviorDiaryTest {
 
         assertEquals(
             scheduledDay,
-            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay, lastSentDate = null),
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay, lastProcessedDate = null),
         )
         assertEquals(
             null,
-            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay, lastSentDate = scheduledDay),
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay, lastProcessedDate = scheduledDay),
         )
         assertEquals(
             afterMidnight,
-            behaviorDiaryDeliveryDate(afterMidnight, scheduledDate = null, lastSentDate = scheduledDay),
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDate = null, lastProcessedDate = scheduledDay),
         )
         assertEquals(
             null,
-            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay.minusDays(1), lastSentDate = null),
+            behaviorDiaryDeliveryDate(afterMidnight, scheduledDay.minusDays(1), lastProcessedDate = null),
         )
         assertTrue(isBehaviorDiaryAlarmDue(nowMillis = 2_000L, scheduledTriggerAt = 1_000L))
         assertFalse(isBehaviorDiaryAlarmDue(nowMillis = 999L, scheduledTriggerAt = 1_000L))
@@ -190,7 +225,7 @@ class BehaviorDiaryTest {
             behaviorDiaryDeliveryDate(
                 today = LocalDate.of(2027, 1, 2),
                 scheduledDate = LocalDate.of(2026, 12, 31),
-                lastSentDate = null,
+                lastProcessedDate = null,
             ),
         )
     }
@@ -223,10 +258,99 @@ class BehaviorDiaryTest {
 
     @Test
     fun clearingSummariesKeepsTheSameDaySendGuard() {
+        val context = DiaryPrefsContext()
         val today = LocalDate.of(2026, 12, 31)
         val summary = BehaviorDiarySummary(today.toString(), totalForegroundMs = 1L)
-        assertTrue(clearBehaviorDiarySummaries(listOf(summary)).isEmpty())
-        assertFalse(shouldDeliverBehaviorDiary(today, today, today))
+        BehaviorDiaryStore.save(context, summary, 30)
+        BehaviorDiaryPrefs.markProcessed(context, summary.date)
+        assertEquals(listOf(summary), BehaviorDiaryStore.list(context))
+        BehaviorDiaryStore.clear(context)
+        assertTrue(BehaviorDiaryStore.list(context).isEmpty())
+        val processed = LocalDate.parse(BehaviorDiaryPrefs.lastProcessedDate(context))
+        assertFalse(shouldDeliverBehaviorDiary(today, today, processed))
+    }
+
+    @Test
+    fun disabledWakeGateRecordsLocallyAndReopeningNeverReplaysThatDay() = runTest {
+        val context = DiaryPrefsContext()
+        val date = LocalDate.of(2026, 12, 31)
+        val now = date.atTime(22, 30).atZone(ZoneId.systemDefault())
+        val collected = mutableListOf<LocalDate>()
+        val queued = mutableListOf<String>()
+        suspend fun trigger(at: Long) {
+            BehaviorDiaryReceiver().deliver(
+                context,
+                nowMillis = at,
+                collect = { _, day ->
+                    collected += day
+                    BehaviorDiarySummary(day.toString(), totalForegroundMs = 60_000L)
+                },
+                postNotice = { _, summary -> queued += summary.date },
+            )
+        }
+
+        BehaviorDiaryPrefs.setEnabled(context, true)
+        WakePrefs.setAiMessageEnabled(context, false)
+        val due = now.toInstant().toEpochMilli()
+        BehaviorDiaryPrefs.setSchedule(context, date, due)
+        trigger(due)
+        assertEquals(listOf(BehaviorDiarySummary(date.toString(), 60_000L)), BehaviorDiaryStore.list(context))
+        assertEquals(date.toString(), BehaviorDiaryPrefs.lastProcessedDate(context))
+        assertTrue(queued.isEmpty())
+
+        WakePrefs.setAiMessageEnabled(context, true)
+        trigger(due + 1)
+        assertEquals(listOf(date), collected)
+        assertTrue(queued.isEmpty())
+
+        val tomorrow = date.plusDays(1)
+        val next = now.plusDays(1).toInstant().toEpochMilli()
+        BehaviorDiaryPrefs.setSchedule(context, tomorrow, next)
+        trigger(next - 1)
+        assertEquals(listOf(date), collected)
+        trigger(next)
+        trigger(next + 1)
+        assertEquals(listOf(date, tomorrow), collected)
+        assertEquals(listOf(tomorrow.toString()), queued)
+        assertEquals(tomorrow.toString(), BehaviorDiaryPrefs.lastProcessedDate(context))
+    }
+
+    @Test
+    fun delayedPermissionStatusIsStoredOnceAndOnlyQueuedWhenAllowed() = runTest {
+        val date = LocalDate.of(2026, 12, 31)
+        val midnight = date.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val missing = BehaviorDiarySummary(date.toString(), status = BehaviorDiarySummary.STATUS_NO_PERMISSION)
+        for (skip in listOf(false, true)) {
+            val context = DiaryPrefsContext()
+            BehaviorDiaryPrefs.setEnabled(context, true)
+            BehaviorDiaryPrefs.setSchedule(context, date, midnight - 60_000)
+            BehaviorDiaryPrefs.setSkipWhenNoData(context, skip)
+            val queued = mutableListOf<BehaviorDiarySummary>()
+            repeat(2) {
+                BehaviorDiaryReceiver().deliver(
+                    context,
+                    nowMillis = midnight + 60_000,
+                    collect = { _, day -> missing.copy(date = day.toString()) },
+                    postNotice = { _, summary -> queued += summary },
+                )
+            }
+            assertEquals(listOf(missing), BehaviorDiaryStore.list(context))
+            assertEquals(date.toString(), BehaviorDiaryPrefs.lastProcessedDate(context))
+            assertEquals(if (skip) emptyList() else listOf(missing), queued)
+        }
+    }
+
+    @Test
+    fun disabledDiaryIgnoresAPendingBroadcastEvenWithTheWakeGateOpen() = runTest {
+        val context = DiaryPrefsContext()
+        WakePrefs.setAiMessageEnabled(context, true)
+        BehaviorDiaryReceiver().deliver(
+            context,
+            collect = { _, _ -> error("disabled diary collected usage") },
+            postNotice = { _, _ -> error("disabled diary queued a notice") },
+        )
+        assertTrue(BehaviorDiaryStore.list(context).isEmpty())
+        assertEquals(null, BehaviorDiaryPrefs.lastProcessedDate(context))
     }
 
     @Test
@@ -252,5 +376,40 @@ class BehaviorDiaryTest {
         assertTrue(prompt.contains("Screen-on count: 4"))
         assertTrue(prompt.contains("2-4 sentences"))
         assertTrue(prompt.contains("Do not invent missing data"))
+    }
+}
+
+// Exercise the real store, wake gate and diary preferences with independent in-memory files.
+private class DiaryPrefsContext : ContextWrapper(null) {
+    private val files = mutableMapOf<String, MutableMap<String, Any?>>()
+
+    override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        val values = files.getOrPut(name) { mutableMapOf() }
+        return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
+            when (method.name) {
+                "getBoolean", "getInt", "getLong", "getString" -> values[args[0]] ?: args[1]
+                "edit" -> editor(values)
+                else -> error("Unexpected preferences call: ${method.name}")
+            }
+        } as SharedPreferences
+    }
+
+    private fun editor(values: MutableMap<String, Any?>): SharedPreferences.Editor {
+        val pending = mutableMapOf<String, Any?>()
+        return Proxy.newProxyInstance(
+            javaClass.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "putBoolean", "putInt", "putLong", "putString", "remove" -> {
+                    pending[args[0] as String] = args.getOrNull(1)
+                    proxy
+                }
+                "apply" -> pending.forEach { (key, value) ->
+                    if (value == null) values.remove(key) else values[key] = value
+                }
+                else -> error("Unexpected editor call: ${method.name}")
+            }
+        } as SharedPreferences.Editor
     }
 }

@@ -121,7 +121,8 @@ object BehaviorDiaryPrefs {
     private const val KEY_TARGET = "target_conversation"
     private const val KEY_SKIP_NO_DATA = "skip_no_data"
     private const val KEY_RETENTION_DAYS = "retention_days"
-    private const val KEY_LAST_SENT_DATE = "last_sent_date"
+    // Keep the stored key from earlier builds. Skipping or recording locally also consumes the date.
+    private const val KEY_LAST_PROCESSED_DATE = "last_sent_date"
     private const val KEY_SCHEDULED_DATE = "scheduled_date"
     private const val KEY_SCHEDULED_TRIGGER_AT = "scheduled_trigger_at"
     const val DEFAULT_SEND_MINUTES = 22 * 60 + 30
@@ -175,20 +176,19 @@ object BehaviorDiaryPrefs {
         prefs(context).edit().putInt(KEY_RETENTION_DAYS, value.coerceIn(1, 365)).apply()
     }
 
-    fun lastSentDate(context: Context): String? = prefs(context).getString(KEY_LAST_SENT_DATE, null)
+    fun lastProcessedDate(context: Context): String? = prefs(context).getString(KEY_LAST_PROCESSED_DATE, null)
 
-    fun markSent(context: Context, date: String) {
-        prefs(context).edit().putString(KEY_LAST_SENT_DATE, date).apply()
-    }
-
-    fun clearLastSent(context: Context) {
-        prefs(context).edit().remove(KEY_LAST_SENT_DATE).apply()
+    fun markProcessed(context: Context, date: String) {
+        prefs(context).edit().putString(KEY_LAST_PROCESSED_DATE, date).apply()
     }
 
     fun scheduledDate(context: Context): String? = prefs(context).getString(KEY_SCHEDULED_DATE, null)
 
-    fun setScheduledDate(context: Context, date: String) {
-        prefs(context).edit().putString(KEY_SCHEDULED_DATE, date).apply()
+    fun setSchedule(context: Context, date: LocalDate, triggerAt: Long) {
+        prefs(context).edit()
+            .putString(KEY_SCHEDULED_DATE, date.toString())
+            .putLong(KEY_SCHEDULED_TRIGGER_AT, triggerAt)
+            .apply()
     }
 
     fun clearScheduledDate(context: Context) {
@@ -202,12 +202,8 @@ object BehaviorDiaryPrefs {
         prefs(context).getLong(KEY_SCHEDULED_TRIGGER_AT, Long.MIN_VALUE)
             .takeUnless { it == Long.MIN_VALUE }
 
-    fun setScheduledTriggerAt(context: Context, triggerAt: Long) {
-        prefs(context).edit().putLong(KEY_SCHEDULED_TRIGGER_AT, triggerAt).apply()
-    }
-
     fun skipToday(context: Context) {
-        markSent(context, LocalDate.now().toString())
+        markProcessed(context, LocalDate.now().toString())
     }
 }
 
@@ -222,12 +218,12 @@ object BehaviorDiaryPrefs {
 internal fun behaviorDiaryDeliveryDate(
     today: LocalDate,
     scheduledDate: LocalDate?,
-    lastSentDate: LocalDate?,
+    lastProcessedDate: LocalDate?,
 ): LocalDate? {
     val intendedDate = scheduledDate ?: today
     if (intendedDate.isAfter(today) || intendedDate.isBefore(today.minusDays(1))) return null
-    // A late broadcast must not replace today's send or "skip today" marker.
-    if (lastSentDate == intendedDate || lastSentDate == today) return null
+    // A late broadcast must not replace today's processing or "skip today" marker.
+    if (lastProcessedDate == intendedDate || lastProcessedDate == today) return null
     return intendedDate
 }
 
@@ -237,11 +233,8 @@ internal fun isBehaviorDiaryAlarmDue(nowMillis: Long, scheduledTriggerAt: Long?)
 internal fun shouldDeliverBehaviorDiary(
     today: LocalDate,
     scheduledDate: LocalDate?,
-    lastSentDate: LocalDate?,
-): Boolean = behaviorDiaryDeliveryDate(today, scheduledDate, lastSentDate) != null
+    lastProcessedDate: LocalDate?,
+): Boolean = behaviorDiaryDeliveryDate(today, scheduledDate, lastProcessedDate) != null
 
 internal fun shouldSkipBehaviorDiaryNoData(hasData: Boolean, skipWhenNoData: Boolean): Boolean =
     !hasData && skipWhenNoData
-
-internal fun clearBehaviorDiarySummaries(summaries: List<BehaviorDiarySummary>): List<BehaviorDiarySummary> =
-    emptyList()

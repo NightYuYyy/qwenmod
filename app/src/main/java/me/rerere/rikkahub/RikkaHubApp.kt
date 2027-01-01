@@ -72,6 +72,7 @@ import java.io.File
 private const val TAG = "RikkaHubApp"
 
 const val CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID = "chat_completed"
+
 // 旧版 chat_live_update 渠道以 IMPORTANCE_LOW 创建，系统无法再抬高重要度；改用新渠道并删除旧渠道。
 const val CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update_v2"
 private const val LEGACY_CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update"

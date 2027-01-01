@@ -30,6 +30,7 @@ import me.rerere.rikkahub.data.ai.tools.local.resolveAppName
 import me.rerere.rikkahub.data.ai.tools.local.resolveLauncherPackages
 import me.rerere.rikkahub.data.behaviorDiaryDeliveryDate
 import me.rerere.rikkahub.data.isBehaviorDiaryAlarmDue
+import me.rerere.rikkahub.data.shouldSkipBehaviorDiaryNoData
 import me.rerere.rikkahub.utils.hasUsageStatsPermission
 import org.koin.java.KoinJavaComponent
 import java.time.Instant
@@ -66,18 +67,28 @@ internal object BehaviorDiaryScheduler {
             sendMinutes = BehaviorDiaryPrefs.sendTimeMinutes(context),
             zone = ZoneId.systemDefault(),
         )
-        BehaviorDiaryPrefs.setScheduledDate(context, schedule.date.toString())
-        BehaviorDiaryPrefs.setScheduledTriggerAt(context, schedule.triggerAt)
         val pending = pendingIntent(context)
+        BehaviorDiaryPrefs.setSchedule(context, schedule.date, schedule.triggerAt)
         runCatching {
-            val canExact = Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms()
-            if (canExact) {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending)
-            } else {
-                // Diary still works without the special exact-alarm access, with normal idle jitter.
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending)
-            }
-        }.onFailure { Log.w(TAG, "schedule failed", it) }
+            scheduleAlarm(
+                canScheduleExact = { Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms() },
+                exact = { alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending) },
+                inexact = { alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending) },
+            )
+        }.onFailure {
+            // A token without a registered alarm would prevent restoreIfMissing from retrying.
+            cancel(context)
+            Log.w(TAG, "schedule failed", it)
+        }
+    }
+
+    internal fun scheduleAlarm(canScheduleExact: () -> Boolean, exact: () -> Unit, inexact: () -> Unit) {
+        try {
+            if (canScheduleExact()) return exact()
+        } catch (_: SecurityException) {
+            // Exact-alarm access may be revoked between the permission check and registration.
+        }
+        inexact()
     }
 
     internal fun nextSchedule(now: Long, sendMinutes: Int, zone: ZoneId): BehaviorDiarySchedule {
@@ -139,9 +150,13 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
         }
     }
 
-    private suspend fun deliver(context: Context) {
+    internal suspend fun deliver(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis(),
+        collect: (Context, LocalDate) -> BehaviorDiarySummary = ::collectSummary,
+        postNotice: suspend (Context, BehaviorDiarySummary) -> Unit = ::postDiaryNotice,
+    ) {
         if (!BehaviorDiaryPrefs.enabled(context)) return
-        val nowMillis = System.currentTimeMillis()
         val today = Instant.ofEpochMilli(nowMillis).atZone(ZoneId.systemDefault()).toLocalDate()
         val scheduledTriggerAt = BehaviorDiaryPrefs.scheduledTriggerAt(context)
         // A duplicate PendingIntent can arrive after the first delivery has already scheduled the
@@ -153,25 +168,29 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
         // partial summary.
         val scheduledDate = BehaviorDiaryPrefs.scheduledDate(context)
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        val lastSentDate = BehaviorDiaryPrefs.lastSentDate(context)
+        val lastProcessedDate = BehaviorDiaryPrefs.lastProcessedDate(context)
             ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-        val deliveryDate = behaviorDiaryDeliveryDate(today, scheduledDate, lastSentDate) ?: return
+        val deliveryDate = behaviorDiaryDeliveryDate(today, scheduledDate, lastProcessedDate) ?: return
         val date = deliveryDate.toString()
 
-        val summary = collectSummary(context, deliveryDate)
+        val summary = collect(context, deliveryDate)
         BehaviorDiaryStore.save(context, summary, BehaviorDiaryPrefs.retentionDays(context))
-        val skip = me.rerere.rikkahub.data.shouldSkipBehaviorDiaryNoData(
+        val skip = shouldSkipBehaviorDiaryNoData(
             hasData = summary.hasData,
             skipWhenNoData = BehaviorDiaryPrefs.skipWhenNoData(context),
         )
-        if (skip || !WakePrefs.aiMessageEnabled(context)) {
-            // The global wake gate is intentionally respected. The summary remains local and no
-            // background AI request is made while the gate is off.
-            BehaviorDiaryPrefs.markSent(context, date)
+        if (!skip && WakePrefs.aiMessageEnabled(context)) {
+            postNotice(context, summary)
+            Log.i(TAG, "diary notice queued for $date")
+        } else {
             Log.i(TAG, "diary recorded without AI message for $date (status=${summary.status})")
-            return
         }
+        // A local-only day is final too. Enqueuing a notice does not confirm an AI reply.
+        BehaviorDiaryPrefs.markProcessed(context, date)
+    }
 
+    private suspend fun postDiaryNotice(context: Context, summary: BehaviorDiarySummary) {
+        val date = summary.date
         val chatService = KoinJavaComponent.getKoin().get<ChatService>()
         val fallback = CompanionPrefs.dailyConversationId(context)
         val configured = BehaviorDiaryPrefs.targetConversationId(context)
@@ -199,8 +218,6 @@ class BehaviorDiaryReceiver : BroadcastReceiver() {
             ),
             wakeWhenPaused = true,
         )
-        BehaviorDiaryPrefs.markSent(context, date)
-        Log.i(TAG, "diary posted for $date")
     }
 
     @Suppress("DEPRECATION", "NewApi")
