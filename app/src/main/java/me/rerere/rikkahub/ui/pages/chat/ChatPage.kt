@@ -318,6 +318,7 @@ private fun ChatPageContent(
     val toaster = LocalToaster.current
     val quoteUnavailableContextMessage = stringResource(R.string.chat_quote_unavailable_context)
     val quoteSourceMissingMessage = stringResource(R.string.chat_quote_source_missing)
+    val sendFailedMessage = stringResource(R.string.error_title_send_message)
     val quoteSendFailedMessage = stringResource(R.string.chat_quote_send_failed)
     val workspaceRepository: WorkspaceRepository = koinInject()
     val virtualScreenManager: VirtualScreenManager = koinInject()
@@ -362,10 +363,11 @@ private fun ChatPageContent(
         ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
     }
     fun submitMessage(answer: Boolean) {
+        val failureMessage = if (inputState.quote == null) sendFailedMessage else quoteSendFailedMessage
         vm.submitMessage(
             answer = answer,
             onQueued = { chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes) },
-            onRejected = { toaster.show(quoteSendFailedMessage, type = ToastType.Warning) },
+            onRejected = { toaster.show(failureMessage, type = ToastType.Warning) },
         )
     }
     val listScrolledUnderTopBar by remember(chatListState, previewListState) {
@@ -534,29 +536,19 @@ virtualScreenActive = virtualScreenActive,
                     inputState.setMessageText(suggestion)
                 },
                 onContinueDraft = if (inputState.isEditing()) null else { prompt ->
-                    when (continuationDraftDecision(
-                        text = inputState.textContent.text.toString(),
-                        hasOtherParts = inputState.messageContent.isNotEmpty(),
-                        prompt = prompt,
-                    )) {
-                        ContinuationDraftDecision.FILL -> {
-                            // MOD: 草稿为空时点续写直接填入并发送，无需再点一次发送按钮
-                            if (currentChatModel == null) {
-                                toaster.show("请先选择模型", type = ToastType.Error)
-                                inputState.appendText(prompt)
-                            } else if (inputState.isImporting()) {
-                                // 附件还在导入时先填入草稿，避免发送时缺附件
-                                inputState.appendText(prompt)
-                            } else {
-                                inputState.appendText(prompt)
-                                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                                vm.handleMessageSend(inputState.getContents())
-                                inputState.clearInput()
-                            }
-                        }
-                        ContinuationDraftDecision.ALREADY_PRESENT ->
-                            toaster.show(continuationAlreadyInDraft, type = ToastType.Info)
-                        ContinuationDraftDecision.CONFIRM_APPEND -> pendingContinuation = prompt
+                    val latest = vm.conversation.value.messageNodes.lastOrNull()?.currentMessage
+                    if (vm.conversationJob.value == null && latest?.streamInterrupted == true &&
+                        latest.id == conversation.messageNodes.lastOrNull()?.currentMessage?.id
+                    ) {
+                        inputState.requestContinuation(
+                            prompt = prompt,
+                            hasModel = currentChatModel != null,
+                            inbox = vm.messageQueue.value,
+                            onSend = { submitMessage(answer = true) },
+                            onMissingModel = { toaster.show("请先选择模型", type = ToastType.Error) },
+                            onDuplicate = { toaster.show(continuationAlreadyInDraft, type = ToastType.Info) },
+                            onConfirmAppend = { pendingContinuation = prompt },
+                        )
                     }
                 },
                 onTranslate = { message, locale ->
@@ -610,7 +602,7 @@ virtualScreenActive = virtualScreenActive,
                 confirmText = stringResource(R.string.chat_page_continue_confirm),
                 dismissText = stringResource(R.string.cancel),
                 onConfirm = {
-                    inputState.appendText(prompt)
+                    inputState.appendContinuationIfNeeded(prompt)
                     pendingContinuation = null
                 },
                 onDismiss = { pendingContinuation = null },
