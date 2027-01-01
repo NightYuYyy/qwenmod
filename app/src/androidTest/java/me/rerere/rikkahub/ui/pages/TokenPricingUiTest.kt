@@ -10,8 +10,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import me.rerere.rikkahub.R
@@ -64,7 +66,8 @@ class TokenPricingUiTest {
         val fields = compose.onAllNodes(hasSetTextAction())
         val input = fields[0]
         val cached = fields[1]
-        input.performClick().performTextClearance()
+        input.performTouchInput { click() }
+        input.performTextClearance()
         input.performTextInput("1")
         input.performTextInput(".")
         compose.runOnIdle { saved.value = saved.value.copy(updatedAt = 10) }
@@ -72,11 +75,11 @@ class TokenPricingUiTest {
         input.performTextInput("50")
         compose.runOnIdle { assertEquals(0L, saved.value.inputPriceMicrosPerMillion) }
         input.performImeAction()
-        input.assertIsNotFocused()
         compose.runOnIdle {
             assertEquals(1_500_000L, saved.value.inputPriceMicrosPerMillion)
             assertEquals(11L, saved.value.updatedAt)
         }
+        input.assertIsNotFocused()
         input.assertTextContains("1.50")
         cached.performScrollTo().performClick().performTextInput("0.25")
         input.performScrollTo().performClick()

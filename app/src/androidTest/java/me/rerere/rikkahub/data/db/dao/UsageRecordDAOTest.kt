@@ -4,7 +4,10 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.requery.android.database.sqlite.RequerySQLiteOpenHelperFactory
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.entity.UsageRecordEntity
 import org.junit.After
@@ -137,6 +140,41 @@ class UsageRecordDAOTest {
         assertEquals(1L, totals.unpricedCount)
         assertEquals(2L, totals.requestCount)
         assertEquals("USD", totals.costCurrency)
+    }
+
+    @Test
+    fun regeneratedReplyObservesOnlyItsOwnLateUsageAndPriceSnapshot() = runBlocking {
+        val original = UsageRecordEntity(
+            createdAt = 1L, source = "CHAT", providerId = "p", modelId = "m", modelName = "model",
+            assistantId = null, conversationId = "c", messageId = "original",
+            promptTokens = 10, completionTokens = 2, cachedTokens = 4,
+            costMicros = 16, costCurrency = "USD", inputPriceMicros = 1_000_000,
+            cachedPriceMicros = 250_000, outputPriceMicros = 2_000_000, priceMultiplierMicros = 1_500_000,
+        )
+        dao.insert(original)
+        val free = original.copy(
+            createdAt = 2L,
+            messageId = "regenerated",
+            costMicros = 0,
+            costCurrency = "CNY",
+            priceMultiplierMicros = 0,
+        )
+        val observed = withTimeout(10_000) {
+            dao.observeMessageUsage("regenerated")
+                .onEach { if (it.requestCount == 0L) dao.insert(free) }
+                .first { it.requestCount > 0L }
+        }
+
+        assertEquals(1L, observed.requestCount)
+        assertEquals("CNY", observed.costCurrency)
+        assertEquals(0L, observed.costMicros)
+        assertEquals(0L, observed.unpricedCount)
+        assertEquals(0L, dao.observeMessageCostRows("regenerated").first().single().multiplierMicros)
+        val previous = dao.getMessageCostRows("original").single()
+        assertEquals("USD", previous.costCurrency)
+        assertEquals(16L, previous.costMicros)
+        assertEquals(250_000L, previous.cachedPriceMicros)
+        assertEquals(1_500_000L, previous.multiplierMicros)
     }
 
     private suspend fun insert(localDateTime: String, source: String) {

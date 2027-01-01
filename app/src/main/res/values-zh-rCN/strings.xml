@@ -72,7 +72,6 @@
   <string name="assistant_overlay_attachment_unsupported">不支持的文件类型</string>
   <string name="assistant_overlay_photo_attached">照片</string>
 
-
   <string name="stats_page_estimated_cost">估算费用</string>
   <string name="stats_page_unpriced_requests">未定价请求</string>
   <string name="stats_page_mixed_currency">混合币种</string>

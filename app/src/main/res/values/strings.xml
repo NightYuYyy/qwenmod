@@ -1727,6 +1727,7 @@
   <string name="setting_token_pricing_multiplier">Multiplier (for example 1.5)</string>
   <string name="setting_token_pricing_clear">Clear price</string>
   <string name="setting_token_pricing_invalid_number">Enter a non-negative number with up to 6 decimal places.</string>
+  <string name="setting_token_pricing_invalid_currency">Unsupported currency “%1$s”. Select CNY or USD.</string>
   <string name="image_preview_saving">Saving…</string>
   <string name="image_preview_saved">Image saved</string>
   <string name="setting_provider_page_account">Account</string>
@@ -2401,5 +2402,4 @@
   <string name="assistant_page_local_tools_morning_briefing_feeds_label">Morning Briefing RSS/Atom Feeds</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_desc">One public HTTP/HTTPS feed URL per line (up to 5 feeds)</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_placeholder">https://example.com/feed.xml</string>
-  <string name="setting_token_pricing_invalid_currency">Unsupported currency “%1$s”. Select CNY or USD.</string>
 </resources>
