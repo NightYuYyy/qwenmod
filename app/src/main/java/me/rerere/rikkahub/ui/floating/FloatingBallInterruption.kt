@@ -321,7 +321,7 @@ internal class FloatingBallInterruptionController(
         scope: CoroutineScope,
         settingsStore: SettingsStore,
         httpClient: OkHttpClient,
-        chatService: ChatService,
+        lazyChatService: Lazy<ChatService>,
         currentTarget: () -> FloatingBallTarget?,
         currentMode: () -> FloatingBallExecutionMode,
     ) : this(
@@ -350,9 +350,10 @@ internal class FloatingBallInterruptionController(
                 )
             }
         },
-        stopGeneration = chatService::stopGeneration,
-        enqueue = chatService::enqueueFloatingMessage,
-        saveDraft = chatService::saveFloatingDraft,
+        // Floating windows are installed at startup, before a chat is needed.
+        stopGeneration = { id -> lazyChatService.value.stopGeneration(id) },
+        enqueue = { id, content -> lazyChatService.value.enqueueFloatingMessage(id, content) },
+        saveDraft = { id, text -> lazyChatService.value.saveFloatingDraft(id, text) },
         strings = context::getString,
         show = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
     )

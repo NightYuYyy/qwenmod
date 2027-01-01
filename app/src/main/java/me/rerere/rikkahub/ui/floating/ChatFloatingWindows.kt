@@ -111,7 +111,7 @@ class ChatFloatingWindows(
         scope = appScope,
         settingsStore = settingsStore,
         httpClient = httpClient,
-        chatService = chatService,
+        lazyChatService = lazyChatService,
         currentTarget = ::floatingBallTarget,
         currentMode = { executionMode(tracker.window.value?.conversationId) },
     )
