@@ -107,7 +107,10 @@ class ChatNotificationManagerTest {
         fixture.start(last)
         testScheduler.advanceUntilIdle()
         assertEquals(
-            listOf(approval.conversationId to NotificationSilence.LOUD, error.conversationId to NotificationSilence.LOUD),
+            listOf(
+                approval.conversationId to NotificationSilence.LOUD,
+                error.conversationId to NotificationSilence.LOUD
+            ),
             fixture.posted,
         )
         assertEquals(last, fixture.status.conversationId.value)
