@@ -99,11 +99,13 @@ internal fun mergeTools(storedTools: List<McpTool>, serverTools: List<Tool>): Li
         toolsByName[serverTool.name]?.copy(
             description = serverTool.description,
             inputSchema = serverTool.inputSchema.toSchema(),
+            readOnly = serverTool.annotations?.readOnlyHint == true,
         ) ?: McpTool(
             name = serverTool.name,
             description = serverTool.description,
             enable = true,
             inputSchema = serverTool.inputSchema.toSchema(),
+            readOnly = serverTool.annotations?.readOnlyHint == true,
         )
     }
 }

@@ -130,6 +130,7 @@ import me.rerere.rikkahub.ui.pages.setting.SettingDonatePage
 import me.rerere.rikkahub.ui.pages.setting.SettingFilesPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMcpDetailPage
 import me.rerere.rikkahub.ui.pages.setting.SettingMcpPage
+import me.rerere.rikkahub.ui.pages.setting.McpWidgetPage
 import me.rerere.rikkahub.ui.pages.setting.SettingModelPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPage
 import me.rerere.rikkahub.ui.pages.setting.SettingProviderDetailPage
@@ -148,6 +149,7 @@ import me.rerere.rikkahub.ui.pages.stats.StatsPage
 import me.rerere.rikkahub.ui.pages.translator.TranslatorPage
 import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
+import me.rerere.rikkahub.widget.ACTION_OPEN_WIDGET
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.SharedFileIntentPolicy
 import me.rerere.rikkahub.utils.isAllowedSharedFileUri
@@ -156,6 +158,9 @@ import me.rerere.rikkahub.utils.openUsageAccessSettings
 import org.koin.android.ext.android.inject
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
+
+internal fun widgetDestination(action: String?): Screen? =
+    if (action == ACTION_OPEN_WIDGET) Screen.McpWidget else null
 
 private const val TAG = "RouteActivity"
 private const val ACTION_TRANSLATE = "me.rerere.rikkahub.action.TRANSLATE"
@@ -287,7 +292,7 @@ class RouteActivity : ComponentActivity() {
             Intent.ACTION_PROCESS_TEXT -> Screen.ShareHandler(
                 text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty(),
             )
-            else -> mediaCreationDestination(intent)
+            else -> widgetDestination(intent.action) ?: mediaCreationDestination(intent)
                 ?: intent.getStringExtra(EXTRA_CONVERSATION_ID)?.asConversationId()?.let { conversationId ->
                     val messageId = intent.getStringExtra(EXTRA_MESSAGE_ID)?.asConversationId()
                     val chat = Screen.Chat(conversationId, nodeId = messageId)
@@ -666,6 +671,10 @@ class RouteActivity : ComponentActivity() {
                                 SettingMcpPage()
                             }
 
+                            entry<Screen.McpWidget> {
+                                McpWidgetPage()
+                            }
+
                             entry<Screen.SettingMcpDetail> { key ->
                                 SettingMcpDetailPage(id = Uuid.parse(key.serverId))
                             }
@@ -947,6 +956,9 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingMcp : Screen
+
+    @Serializable
+    data object McpWidget : Screen
 
     @Serializable
     data class SettingMcpDetail(val serverId: String) : Screen
