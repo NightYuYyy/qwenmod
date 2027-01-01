@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -114,6 +115,10 @@ class TtsController(
      */
     fun speak(text: String, flush: Boolean = true) {
         if (text.isBlank()) return
+        withPlayback { enqueueSpeech(text, flush) }
+    }
+
+    private fun enqueueSpeech(text: String, flush: Boolean) {
         val provider = currentProvider
         if (provider == null) {
             _error.update { "No TTS provider selected" }
@@ -166,15 +171,21 @@ class TtsController(
         _playbackState.update { PlaybackState(status = PlaybackStatus.Idle) }
     }
 
+    private fun withPlayback(action: () -> Unit) {
+        if (playbackRegistration == null) return
+        // Capture already stopped existing players. Leave late requests idle so focus waiters can finish.
+        TtsPlaybackInterlock.tryPlayback(action)
+    }
+
     /** 暂停播放（保留进度） */
-    fun pause() {
+    fun pause() = withPlayback {
         isPaused = true
         audio.pause()
         _playbackState.update { it.copy(status = PlaybackStatus.Paused) }
     }
 
     /** 恢复播放 */
-    fun resume() {
+    fun resume() = withPlayback {
         isPaused = false
         audio.resume()
         _playbackState.update { it.copy(status = PlaybackStatus.Playing) }
@@ -272,6 +283,7 @@ class TtsController(
 
                     // 播放
                     try {
+                        ensureActive()
                         audio.play(response)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e

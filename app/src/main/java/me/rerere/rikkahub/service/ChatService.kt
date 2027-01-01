@@ -92,7 +92,6 @@ import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
-import me.rerere.rikkahub.data.model.ChatDraft
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
@@ -405,6 +404,8 @@ internal fun ConversationSession.launchToolApproval(
     }
     setJob(job, cancelPrevious = false, message = owner, hideFromFloatingOverlay = hideFromFloatingOverlay)
 }
+
+internal fun ConversationSession.activeFloatingJob(): Job? = backgroundTrackableJob.value?.takeIf { it.isActive }
 
 /**
  * Overlay follow-ups always belong to a new turn. In particular, even "resume" is content.
@@ -865,10 +866,22 @@ class ChatService(
         dispatchInbox(conversationId)
     }
 
-    fun enqueueFloatingMessage(conversationId: Uuid, content: List<UIMessagePart>): InputAdmissionDecision {
+    internal fun activeFloatingJob(conversationId: Uuid): Job? = sessionManager.get(conversationId)?.activeFloatingJob()
+
+    fun enqueueFloatingMessage(
+        conversationId: Uuid,
+        content: List<UIMessagePart>,
+        expectedJob: Job? = null,
+    ): InputAdmissionDecision? {
         if (content.isEmptyInputMessage()) return InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
-        val session = sessionManager.getOrCreate(conversationId)
+        val session = if (expectedJob == null) {
+            sessionManager.getOrCreate(conversationId)
+        } else {
+            sessionManager.get(conversationId) ?: return null
+        }
         synchronized(session) {
+            // setJob and completion use this same lock. A voice interruption may never start a new turn.
+            if (expectedJob != null && session.activeFloatingJob() !== expectedJob) return null
             val phase = session.inputPhase()
             return when (val admission = decideInputAdmission(content, answer = true, phase)) {
                 is InputAdmissionDecision.Reject -> admission
@@ -889,17 +902,8 @@ class ChatService(
         }
     }
 
-    suspend fun saveFloatingDraft(conversationId: Uuid, text: String): Boolean {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return false
-        val current = draftStore.load(conversationId)
-        val merged = when {
-            current == null || current.text.isBlank() -> trimmed
-            current.text.trim() == trimmed -> current.text
-            else -> "${current.text.trim()}\n$trimmed"
-        }
-        return draftStore.save(conversationId, current?.copy(text = merged) ?: ChatDraft(text = merged))
-    }
+    suspend fun saveFloatingDraft(conversationId: Uuid, text: String): Boolean =
+        draftStore.appendFloatingText(conversationId, text)
 
     fun sendMessage(conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean = true) {
         sendMessageWithAdmission(conversationId, content, answer)

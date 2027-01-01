@@ -1,5 +1,6 @@
 ﻿package me.rerere.rikkahub.ui.floating
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRVoiceTurn
@@ -22,8 +23,8 @@ import kotlin.uuid.Uuid
 
 class FloatingBallInterruptionTest {
     private val conversation = Uuid.random()
-    private val virtual = FloatingBallTarget(conversation, FloatingBallExecutionMode.VIRTUAL_SCREEN)
-    private val main = FloatingBallTarget(conversation, FloatingBallExecutionMode.MAIN_SCREEN)
+    private val virtual = FloatingBallTarget(conversation, FloatingBallExecutionMode.VIRTUAL_SCREEN, Job())
+    private val main = FloatingBallTarget(conversation, FloatingBallExecutionMode.MAIN_SCREEN, Job())
 
     @Test
     fun tapAndDragAreArbitratedBeforeLongPress() {

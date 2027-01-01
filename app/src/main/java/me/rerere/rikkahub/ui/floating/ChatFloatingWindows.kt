@@ -112,6 +112,7 @@ class ChatFloatingWindows(
         settingsStore = settingsStore,
         httpClient = httpClient,
         lazyChatService = lazyChatService,
+        overlayGranted = { FxPermission.isGranted(context) },
         currentTarget = ::floatingBallTarget,
         currentMode = { executionMode(tracker.window.value?.conversationId) },
     )
@@ -363,15 +364,15 @@ class ChatFloatingWindows(
 
     private fun floatingBallTarget(): FloatingBallTarget? {
         val conversationId = tracker.window.value?.conversationId ?: return null
-        if (chatService.getGenerationStartedAtFlow(conversationId).value == null) return null
+        val job = chatService.activeFloatingJob(conversationId) ?: return null
         return executionMode(conversationId).takeIf { it != FloatingBallExecutionMode.NONE }
-            ?.let { FloatingBallTarget(conversationId, it) }
+            ?.let { FloatingBallTarget(conversationId, it, job) }
     }
 
     private fun executionMode(conversationId: Uuid?): FloatingBallExecutionMode {
         if (conversationId == null) return FloatingBallExecutionMode.NONE
         val conversation = chatService.getConversationFlow(conversationId).value
-        val tools = conversation.currentMessages.asReversed().flatMap { it.parts.asReversed() }
+        val tools = conversation.currentMessages.asReversed().asSequence().flatMap { it.parts.asReversed() }
             .filterIsInstance<UIMessagePart.Tool>()
         val activeTool = tools.firstOrNull { it.startedAt != null && it.finishedAt == null }
         return when {

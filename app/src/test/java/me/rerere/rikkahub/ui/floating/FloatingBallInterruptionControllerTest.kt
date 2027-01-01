@@ -14,10 +14,14 @@ import me.rerere.asr.ASRController
 import me.rerere.asr.ASRState
 import me.rerere.asr.ASRVoiceTurn
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.service.AdmissionRejectReason
+import me.rerere.rikkahub.service.ConversationSession
+import me.rerere.rikkahub.service.FakeConversationStore
 import me.rerere.rikkahub.service.FloatingBallForegroundStartHandshake
 import me.rerere.rikkahub.service.InputAdmissionDecision
 import me.rerere.rikkahub.service.SteerTiming
+import me.rerere.rikkahub.service.activeFloatingJob
 import me.rerere.tts.controller.TtsPlaybackInterlock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,6 +89,9 @@ class FloatingBallInterruptionControllerTest {
 
     private class Rig(private val scope: TestScope, owner: CoroutineScope = scope) {
         val id = Uuid.random()
+        var targetId: Uuid? = id
+        var task = Job()
+        var overlay = true
         var mode = FloatingBallExecutionMode.VIRTUAL_SCREEN
         var permission = true
         var interactive = true
@@ -97,18 +104,20 @@ class FloatingBallInterruptionControllerTest {
         val drafts = mutableListOf<Pair<Uuid, String>>()
         val saved = CompletableDeferred<Boolean>()
         val notices = mutableListOf<Int>()
-        var decision: InputAdmissionDecision = InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
+        var decision: InputAdmissionDecision? = InputAdmissionDecision.Reject(AdmissionRejectReason.EMPTY)
         val controller = FloatingBallInterruptionController(
             scope = owner,
-            currentTarget = { FloatingBallTarget(id, mode) },
+            currentTarget = { targetId?.let { FloatingBallTarget(it, mode, task) } },
             currentMode = { mode },
             acquireRecording = service::acquire,
             isScreenInteractive = { interactive },
             hasPermission = { permission },
+            overlayGranted = { overlay },
             createAsr = { createRecorder()?.also { recorders += it } },
             stopGeneration = { stopped += it },
-            enqueue = { conversation, parts ->
-                sent += conversation to (parts.single() as UIMessagePart.Text).text
+            enqueue = { target, parts ->
+                assertTrue(target.job === task)
+                sent += target.conversationId to (parts.single() as UIMessagePart.Text).text
                 decision
             },
             saveDraft = { conversation, text ->
@@ -596,6 +605,175 @@ class FloatingBallInterruptionControllerTest {
         r.saved.completeExceptionally(IOException("disk full"))
         r.assertRetainedError("unfinished")
         assertTrue(r.sent.isEmpty())
+    }
+
+    @Test
+    fun floatingJobFollowsOnlyTheLiveVisibleGenerationAndNeverTheRetainedSession() = runTest {
+        val id = Uuid.random()
+        val session = ConversationSession(id, Conversation.ofId(id), backgroundScope, FakeConversationStore(), {})
+        val original = Job()
+        val replacement = Job()
+        session.setJob(original)
+        assertTrue(session.activeFloatingJob() === original)
+        session.setJob(replacement, cancelPrevious = false, hideFromFloatingOverlay = true)
+        assertTrue(original.isActive)
+        assertEquals(null, session.activeFloatingJob())
+        replacement.cancel()
+        original.cancel()
+        assertEquals(null, session.activeFloatingJob())
+        val next = Job()
+        session.setJob(next)
+        assertTrue(session.activeFloatingJob() === next)
+        next.cancel()
+        assertEquals(null, session.activeFloatingJob())
+    }
+
+    @Test
+    fun retainedVirtualScreenWithoutItsTaskOnlyDraftsTheFinalInTheOriginalConversation() = runTest {
+        val r = Rig(this)
+        r.saved.complete(true)
+        r.decision = InputAdmissionDecision.Queue()
+        val recorder = r.record()
+        r.targetId = null // autoDestroyEnabled=false, so the virtual screen is still present.
+        recorder.state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "original"))
+        r.controller.onPointerUp()
+        runCurrent()
+        advanceTimeBy(5_000)
+        assertTrue(r.sent.isEmpty())
+        assertEquals(listOf(r.id to "original"), r.drafts)
+        assertFalse(r.service.foreground)
+    }
+
+    @Test
+    fun switchingConversationsAtTheDeadlineCannotRedirectOrSendTheOriginalText() = runTest {
+        val r = Rig(this)
+        r.saved.complete(true)
+        r.decision = InputAdmissionDecision.Queue()
+        r.record().state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "original"))
+        r.controller.onPointerUp()
+        runCurrent()
+        advanceTimeBy(floatingBallConfirmationTimeout("original"))
+        r.targetId = Uuid.random()
+        runCurrent()
+        assertTrue(r.sent.isEmpty())
+        assertEquals(listOf(r.id to "original"), r.drafts)
+    }
+
+    @Test
+    fun lostOverlayDuringTranscriptionDisposesAndIgnoresLateFinal() = runTest {
+        val r = Rig(this)
+        r.decision = InputAdmissionDecision.Queue()
+        val recorder = r.record()
+        recorder.transcript("unfinished")
+        r.controller.onPointerUp()
+        runCurrent()
+        r.controller.onOverlayPermissionLost()
+        recorder.state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "late"))
+        advanceTimeBy(5_000)
+        assertTrue(r.sent.isEmpty())
+        assertTrue(r.drafts.isEmpty())
+        assertFalse(r.service.foreground)
+        assertEquals(1, recorder.disposals)
+    }
+
+    @Test
+    fun lostOverlayDuringConfirmationDraftsOnceWithoutSendingEvenAfterTheDeadline() = runTest {
+        val r = Rig(this)
+        r.saved.complete(true)
+        r.decision = InputAdmissionDecision.Queue()
+        r.record().state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "keep"))
+        r.controller.onPointerUp()
+        runCurrent()
+        assertEquals(FloatingBallPhase.CONFIRMING, r.state.phase)
+        repeat(2) { r.controller.onOverlayPermissionLost() }
+        advanceTimeBy(5_000)
+        assertTrue(r.sent.isEmpty())
+        assertEquals(listOf(r.id to "keep"), r.drafts)
+    }
+
+    @Test
+    fun replacedTaskInTheSameConversationCannotInheritSpeechEvenIfTheFirstJobIsStillActive() = runTest {
+        val r = Rig(this)
+        r.saved.complete(true)
+        r.decision = InputAdmissionDecision.Queue()
+        val recorder = r.record()
+        r.controller.onPointerUp()
+        runCurrent()
+        val original = r.task
+        r.task = Job()
+        advanceTimeBy(110)
+        r.task = original
+        recorder.state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "old"))
+        advanceTimeBy(5_000)
+        assertTrue(r.sent.isEmpty())
+        assertEquals(listOf(r.id to "old"), r.drafts)
+    }
+
+    @Test
+    fun cancelledJobAtTheDeadlineDoesNotNeedAWindowOrModeChange() = runTest {
+        val r = Rig(this)
+        r.saved.complete(true)
+        r.decision = InputAdmissionDecision.Queue()
+        r.record().state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "old"))
+        r.controller.onPointerUp()
+        runCurrent()
+        advanceTimeBy(floatingBallConfirmationTimeout("old"))
+        r.task.cancel()
+        runCurrent()
+        assertTrue(r.sent.isEmpty())
+        assertEquals(listOf(r.id to "old"), r.drafts)
+    }
+
+    @Test
+    fun completedFinalSurvivesRevocationBeforeTheCollectorRuns() = runTest {
+        val r = Rig(this)
+        r.saved.complete(false)
+        val recorder = r.record()
+        r.controller.onPointerUp()
+        runCurrent()
+        recorder.state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "complete"))
+        r.controller.onOverlayPermissionLost()
+        advanceTimeBy(5_000)
+        assertTrue(r.sent.isEmpty())
+        assertEquals(listOf(r.id to "complete"), r.drafts)
+        assertEquals("complete", r.state.finalText)
+        assertEquals(FloatingBallPhase.ERROR, r.state.phase)
+        assertFalse(r.service.foreground)
+    }
+
+    @Test
+    fun revocationWithoutAWindowCallbackStopsTranscriptionAndBlocksTheFinalCountdownTick() = runTest {
+        val r = Rig(this)
+        r.saved.complete(true)
+        val old = r.record()
+        r.controller.onPointerUp()
+        runCurrent()
+        r.overlay = false
+        advanceTimeBy(101)
+        assertEquals(1, old.disposals)
+        assertFalse(r.service.foreground)
+        r.overlay = true
+        val next = r.record()
+        old.state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "late"))
+        next.state.value = ASRState(voiceTurn = ASRVoiceTurn(speechEnded = true, finalText = "keep"))
+        r.controller.onPointerUp()
+        runCurrent()
+        advanceTimeBy(floatingBallConfirmationTimeout("keep"))
+        r.overlay = false
+        runCurrent()
+        assertTrue(r.sent.isEmpty())
+        assertEquals(listOf(r.id to "keep"), r.drafts)
+    }
+
+    @Test
+    fun ownerLostAtServiceAdmissionDraftsTheFinalInsteadOfReportingItSent() = runTest {
+        val r = Rig(this)
+        r.decision = null
+        r.saved.complete(true)
+        r.releaseWithFinal("keep this")
+        assertEquals(FloatingBallPhase.DRAFTED, r.state.phase)
+        assertEquals(listOf(r.id to "keep this"), r.drafts)
+        assertEquals(listOf(R.string.floating_ball_task_ended_draft), r.notices)
     }
 
     @Test

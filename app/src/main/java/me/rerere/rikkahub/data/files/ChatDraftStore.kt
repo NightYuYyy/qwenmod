@@ -7,9 +7,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.model.ChatDraft
 import me.rerere.rikkahub.utils.JsonInstant
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatDraftStore"
@@ -35,18 +42,43 @@ class ChatDraftStore(
             if (draft.isEmpty()) {
                 return@withLock !file.exists() || file.delete()
             }
-            dir.mkdirs()
-            // 先写临时文件再改名，写到一半被杀不会留下损坏的草稿
-            val tmp = dir.resolve("$conversationId.json.tmp")
-            tmp.writeText(JsonInstant.encodeToString(draft))
-            if (tmp.renameTo(file)) {
-                true
+            writeLocked(file, JsonInstant.encodeToString(draft))
+        }
+    }
+
+    /** Append under the editor's lock. Preserve attachments, quotes and fields unknown to this build. */
+    internal suspend fun appendFloatingText(conversationId: Uuid, text: String): Boolean = withContext(Dispatchers.IO) {
+        val addition = text.trim()
+        if (addition.isEmpty()) return@withContext false
+        mutex.withLock {
+            val file = fileOf(conversationId)
+            val fields = if (file.exists()) {
+                JsonInstant.parseToJsonElement(file.readText()).jsonObject
             } else {
-                file.delete()
-                val renamed = tmp.renameTo(file)
-                if (!renamed) tmp.delete()
-                renamed
+                JsonObject(emptyMap())
             }
+            val original = fields["text"]?.jsonPrimitive?.content.orEmpty()
+            val updated = when {
+                original.isEmpty() -> addition
+                original.trim() == addition -> return@withLock true
+                else -> "$original\n$addition"
+            }
+            writeLocked(file, JsonObject(fields + ("text" to JsonPrimitive(updated))).toString())
+        }
+    }
+
+    private fun writeLocked(file: File, json: String): Boolean {
+        dir.mkdirs()
+        val tmp = file.resolveSibling("${file.name}.tmp")
+        try {
+            tmp.writeText(json)
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return true
+        } catch (error: IOException) {
+            Log.w(TAG, "Failed to write draft", error)
+            return false
+        } finally {
+            tmp.delete()
         }
     }
 

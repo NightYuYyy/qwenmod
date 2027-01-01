@@ -5,6 +5,27 @@ import java.util.concurrent.CopyOnWriteArrayList
 /** Lets microphone entry stop this app's own speech without taking system audio focus. */
 object TtsPlaybackInterlock {
     private val players = CopyOnWriteArrayList<Registration>()
+    private val captures = mutableSetOf<Any>()
+
+    /** Close admission before stopping current players, including those registered during a stop. */
+    fun beginCapture(): AutoCloseable {
+        val owner = Any()
+        synchronized(captures) { captures.add(owner) }
+        try {
+            stopPlayback()
+        } catch (error: Throwable) {
+            synchronized(captures) { captures.remove(owner) }
+            throw error
+        }
+        return AutoCloseable { synchronized(captures) { captures.remove(owner) } }
+    }
+
+    /** Serialize the non-suspending player start with acquisition, never the duration of playback. */
+    internal fun tryPlayback(start: () -> Unit): Boolean = synchronized(captures) {
+        if (captures.isNotEmpty()) return false
+        start()
+        true
+    }
 
     private class Registration(val stop: () -> Unit) : AutoCloseable {
         override fun close() {
