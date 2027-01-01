@@ -11,8 +11,8 @@ import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
 import me.rerere.rikkahub.service.InputAdmissionDecision
 import me.rerere.rikkahub.service.MediaCreationForegroundService
 import me.rerere.rikkahub.service.MemoryDreamForegroundService
-import me.rerere.rikkahub.service.TtsPlaybackInterlock
 import me.rerere.rikkahub.service.WebServerService
+import me.rerere.tts.controller.TtsPlaybackInterlock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

@@ -96,6 +96,10 @@ class TtsController(
         }
     }
 
+    // Both assistant replies and manual speech use this player. Keep the registration tied
+    // to its actual lifetime, independent of the caller's audio focus and UI lifecycle.
+    private var playbackRegistration: AutoCloseable? = TtsPlaybackInterlock.register(::stop)
+
     /** 选择/取消选择 Provider */
     fun setProvider(provider: TTSProviderSetting?) {
         currentProvider = provider
@@ -212,9 +216,15 @@ class TtsController(
 
     /** 释放资源 */
     fun dispose() {
-        stop()
-        scope.cancel()
-        audio.release()
+        val registration = playbackRegistration ?: return
+        playbackRegistration = null
+        registration.close()
+        try {
+            stop()
+        } finally {
+            scope.cancel()
+            audio.release()
+        }
     }
 
     // region 内部：播放调度

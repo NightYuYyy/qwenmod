@@ -18,7 +18,7 @@ import me.rerere.rikkahub.service.AdmissionRejectReason
 import me.rerere.rikkahub.service.FloatingBallForegroundStartHandshake
 import me.rerere.rikkahub.service.InputAdmissionDecision
 import me.rerere.rikkahub.service.SteerTiming
-import me.rerere.rikkahub.service.TtsPlaybackInterlock
+import me.rerere.tts.controller.TtsPlaybackInterlock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -194,6 +194,30 @@ class FloatingBallInterruptionControllerTest {
         } finally {
             registration.close()
         }
+    }
+
+    @Test
+    fun failedPlaybackStopStillStopsOtherPlayersAndReleasesTheMicrophoneWithoutCapture() = runTest {
+        val r = Rig(this)
+        var stopped = 0
+        val failed = TtsPlaybackInterlock.register { error("player stop failed") }
+        val other = TtsPlaybackInterlock.register { stopped++ }
+        try {
+            val recorder = r.record()
+            assertEquals(1, stopped)
+            assertEquals(0, recorder.starts)
+            assertEquals(1, recorder.disposals)
+            assertEquals(1, r.service.releases)
+            assertFalse(r.service.foreground)
+            assertEquals("player stop failed", r.errors.single().suppressed.single().message)
+            assertEquals(R.string.floating_ball_asr_failed, r.notices.single())
+        } finally {
+            failed.close()
+            other.close()
+        }
+        assertEquals(1, r.record().starts)
+        assertEquals(1, stopped)
+        r.controller.onPointerCancel()
     }
 
     @Test

@@ -32,8 +32,8 @@ import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.FloatingBallRecordingForegroundService
 import me.rerere.rikkahub.service.InputAdmissionDecision
-import me.rerere.rikkahub.service.TtsPlaybackInterlock
 import me.rerere.rikkahub.ui.pages.chat.createVoiceAsr
+import me.rerere.tts.controller.TtsPlaybackInterlock
 import okhttp3.OkHttpClient
 import kotlin.math.hypot
 import kotlin.math.min
