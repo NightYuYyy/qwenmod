@@ -532,8 +532,21 @@ virtualScreenActive = virtualScreenActive,
                         hasOtherParts = inputState.messageContent.isNotEmpty(),
                         prompt = prompt,
                     )) {
-                        ContinuationDraftDecision.FILL ->
-                            inputState.appendText(prompt)
+                        ContinuationDraftDecision.FILL -> {
+                            // MOD: 草稿为空时点续写直接填入并发送，无需再点一次发送按钮
+                            if (currentChatModel == null) {
+                                toaster.show("请先选择模型", type = ToastType.Error)
+                                inputState.appendText(prompt)
+                            } else if (inputState.isImporting()) {
+                                // 附件还在导入时先填入草稿，避免发送时缺附件
+                                inputState.appendText(prompt)
+                            } else {
+                                inputState.appendText(prompt)
+                                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                                vm.handleMessageSend(inputState.getContents())
+                                inputState.clearInput()
+                            }
+                        }
                         ContinuationDraftDecision.ALREADY_PRESENT ->
                             toaster.show(continuationAlreadyInDraft, type = ToastType.Info)
                         ContinuationDraftDecision.CONFIRM_APPEND -> pendingContinuation = prompt

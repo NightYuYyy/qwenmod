@@ -665,6 +665,113 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `partial reasoning blocks retries and marks the stream interrupted`() = runTest {
+        provider.stream {
+            emit(StreamChunk.ReasoningStart("reasoning"))
+            emit(StreamChunk.ReasoningDelta("reasoning", "still thinking"))
+            throw IOException("Software caused connection abort")
+        }
+        provider.stream {
+            text("full")
+            finish()
+        }
+
+        val events = mutableListOf<AgentEvent>()
+        val error = runCatching {
+            runAgent(request(retry = RetryPolicy.NETWORK), hooks).collect { events += it }
+        }.exceptionOrNull()
+
+        assertTrue(error is IOException)
+        assertEquals(1, provider.requests.size)
+        val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
+        assertTrue(interrupted.streamInterrupted)
+        assertEquals("still thinking", interrupted.parts.filterIsInstance<UIMessagePart.Reasoning>().single().reasoning)
+    }
+
+    @Test
+    fun `metadata-only reasoning preview still marks the stream interrupted`() = runTest {
+        val metadata = buildJsonObject { put("reasoning_details", "summary") }
+        provider.stream {
+            emit(StreamChunk.ReasoningStart("reasoning", metadata))
+            emit(StreamChunk.ReasoningDelta("reasoning", "", metadata))
+            throw IOException("stream was reset: CANCEL")
+        }
+
+        val events = mutableListOf<AgentEvent>()
+        val error = runCatching {
+            runAgent(request(retry = RetryPolicy.NONE), hooks).collect { events += it }
+        }.exceptionOrNull()
+
+        assertTrue(error is IOException)
+        val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
+        assertTrue(interrupted.streamInterrupted)
+        assertTrue(interrupted.parts.any { it is UIMessagePart.Reasoning })
+    }
+
+    @Test
+    fun `reasoning-only completed stream is marked interrupted for continuation`() = runTest {
+        val metadata = buildJsonObject { put("reasoning_details", "summary") }
+        provider.stream {
+            emit(StreamChunk.ReasoningStart("reasoning", metadata))
+            emit(StreamChunk.ReasoningDelta("reasoning", "", metadata))
+            // 有些供应商会额外发一个空的文本壳，不能因此把空收尾当正常完成
+            emit(StreamChunk.TextStart("text"))
+            emit(StreamChunk.TextDelta("text", ""))
+            emit(StreamChunk.TextEnd("text"))
+            finish()
+        }
+
+        val events = runToEnd()
+
+        val finished = events.finished()
+        assertEquals(AgentFinishReason.Completed, finished.reason)
+        assertTrue(finished.message.streamInterrupted)
+        assertNull(finished.message.finishedAt)
+        assertTrue(finished.message.parts.any { it is UIMessagePart.Reasoning })
+    }
+
+    @Test
+    fun `reasoning followed by a real answer is not marked interrupted`() = runTest {
+        provider.stream {
+            emit(StreamChunk.ReasoningStart("reasoning"))
+            emit(StreamChunk.ReasoningDelta("reasoning", "thinking"))
+            emit(StreamChunk.ReasoningEnd("reasoning"))
+            text("answer")
+            finish()
+        }
+
+        val finished = runToEnd().finished()
+
+        assertEquals(AgentFinishReason.Completed, finished.reason)
+        assertFalse(finished.message.streamInterrupted)
+        assertNotNull(finished.message.finishedAt)
+    }
+
+    @Test
+    fun `relay stream error after partial content keeps it and marks the stream interrupted`() = runTest {
+        provider.stream {
+            text("partial")
+            throw me.rerere.ai.util.HttpException("Software caused connection abort")
+        }
+        provider.stream {
+            text("full")
+            finish()
+        }
+
+        val events = mutableListOf<AgentEvent>()
+        val error = runCatching {
+            runAgent(request(retry = RetryPolicy.NETWORK), hooks).collect { events += it }
+        }.exceptionOrNull()
+
+        assertTrue(error is me.rerere.ai.util.HttpException)
+        assertEquals(1, provider.requests.size)
+        val interrupted = events.filterIsInstance<AgentEvent.MessageUpdated>().last().message
+        assertEquals(listOf("partial"), interrupted.texts())
+        assertTrue(interrupted.streamInterrupted)
+        assertEquals(1, events.messageIds().size)
+    }
+
+    @Test
     fun `stream retry remains enabled before the first chunk`() = runTest {
         provider.stream { throw IOException("connection reset") }
         provider.stream {

@@ -163,7 +163,13 @@ internal class AgentLoop(
                 update(hooks.finishStep(cleaned, newPartsFrom = base.parts.size).copy(finishedAt = null))
                 return true
             }
-            val finished = hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now())
+            val finishedStep = hooks.finishStep(generated, newPartsFrom = base.parts.size)
+            // 只有思考没有正文/工具的空收尾（常见于中转在断流时直接补 [DONE]）同样保留为可续写的中断
+            val finished = if (generated.streamInterrupted || finishedStep.isReasoningOnlyStep(base)) {
+                finishedStep.copy(streamInterrupted = true, finishedAt = null)
+            } else {
+                finishedStep.copy(finishedAt = now())
+            }
             if (recoveryAttempts == 0 && !forceFinalAnswer && hooks.recoverStep(finished, base, stepTools)) {
                 // MOD r38: 撤回刚流出的文本/工具卡片，保留之前步骤，按调用方更新后的工具重试这一次生成
                 recoveryAttempts++
@@ -203,8 +209,11 @@ internal class AgentLoop(
         var interrupted = false
         var interruptionEmitted = false
         suspend fun emitInterruption() {
-            if (!meaningfulContentObserved || recoverableTerminalObserved || interruptionEmitted) return
+            // 有些 OpenAI 兼容中转把思考内容放在 reasoning_details 元数据里，此时 reasoning 文本为空，
+            // meaningfulContentObserved 可能仍是 false，但界面上已经留下了“思考了 X 秒”这条消息。
             val partial = lastPreview ?: latest
+            val hasPreviewParts = partial.parts.size > base.parts.size
+            if ((!meaningfulContentObserved && !hasPreviewParts) || recoverableTerminalObserved || interruptionEmitted) return
             val cleaned = partial.copy(
                 parts = partial.parts.filterNot { it is UIMessagePart.Tool && !it.isExecuted },
                 streamInterrupted = true,
@@ -250,7 +259,9 @@ internal class AgentLoop(
                             attempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
                         }
                     } catch (e: Throwable) {
-                        if (e is java.io.IOException) emitInterruption()
+                        // 任何非取消导致的流式中断（包括中转站把上游断开包装成 SSE error / HttpException）
+                        // 都应保留已生成的部分内容并提供续写，不要只认 IOException。
+                        if (e !is CancellationException) emitInterruption()
                         // Keep the parent scope active so a partial stream can be emitted before propagating the failure.
                         workFailure = e
                     }
@@ -559,6 +570,14 @@ private fun UIMessagePart.Tool.isTruncated() = metadata?.get(TRUNCATED_INPUT) ==
 
 private fun UIMessagePart?.isModelsTurn() =
     (this is UIMessagePart.Tool && isExecuted) || this is UIMessagePart.Notice
+
+// 这一步新增的部分只有思考或空白文本，没有任何实际答复（正文、工具、媒体等）
+private fun UIMessage.isReasoningOnlyStep(base: UIMessage): Boolean {
+    val newParts = if (parts.size > base.parts.size) parts.drop(base.parts.size) else parts
+    return newParts.isNotEmpty() && newParts.all { part ->
+        part is UIMessagePart.Reasoning || (part is UIMessagePart.Text && part.text.isBlank())
+    }
+}
 
 /**
  * Events that carry an actual assistant contribution. Structural, metadata, image and terminal events are

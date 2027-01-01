@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -339,6 +340,16 @@ private fun ChatListNormal(
     }
     val lastMessageIndex = conversation.messageNodes.lastIndex
 
+    // 断流错误提示弹出时，把预留了提示条高度的列表底部滚出来，保证续写按钮不被浮层压住
+    val lastStreamInterrupted = conversation.messageNodes.lastOrNull()?.currentMessage?.streamInterrupted == true
+    LaunchedEffect(errors.isNotEmpty(), lastStreamInterrupted, loading) {
+        if (errors.isNotEmpty() && lastStreamInterrupted && !loading) {
+            withFrameNanos {}
+            withFrameNanos {}
+            state.requestScrollToItem(conversation.messageNodes.lastIndex + 10)
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize(),
@@ -410,7 +421,8 @@ private fun ChatListNormal(
                 // 顶部留白放进 contentPadding，让消息可以滚动到透明标题栏下面
                 contentPadding = PaddingValues(16.dp) + PaddingValues(
                     top = innerPadding.calculateTopPadding(),
-                    bottom = 32.dp + innerPadding.calculateBottomPadding(),
+                    // 错误提示浮层会盖住列表底部，给提示条预留高度，避免挡住“回复已中断 · 续写草稿”按钮
+                    bottom = 32.dp + innerPadding.calculateBottomPadding() + if (errors.isNotEmpty()) 112.dp else 0.dp,
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
