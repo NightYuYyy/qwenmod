@@ -385,7 +385,10 @@ private class DiaryPrefsContext : ContextWrapper(null) {
 
     override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
         val values = files.getOrPut(name) { mutableMapOf() }
-        return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
+        return Proxy.newProxyInstance(
+            javaClass.classLoader,
+            arrayOf(SharedPreferences::class.java)
+        ) { _, method, args ->
             when (method.name) {
                 "getBoolean", "getInt", "getLong", "getString" -> values[args[0]] ?: args[1]
                 "edit" -> editor(values)

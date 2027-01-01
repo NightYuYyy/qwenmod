@@ -121,6 +121,7 @@ object BehaviorDiaryPrefs {
     private const val KEY_TARGET = "target_conversation"
     private const val KEY_SKIP_NO_DATA = "skip_no_data"
     private const val KEY_RETENTION_DAYS = "retention_days"
+
     // Keep the stored key from earlier builds. Skipping or recording locally also consumes the date.
     private const val KEY_LAST_PROCESSED_DATE = "last_sent_date"
     private const val KEY_SCHEDULED_DATE = "scheduled_date"

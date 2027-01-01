@@ -72,7 +72,13 @@ internal object BehaviorDiaryScheduler {
         runCatching {
             scheduleAlarm(
                 canScheduleExact = { Build.VERSION.SDK_INT < 31 || alarmManager.canScheduleExactAlarms() },
-                exact = { alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending) },
+                exact = {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        schedule.triggerAt,
+                        pending
+                    )
+                },
                 inexact = { alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.triggerAt, pending) },
             )
         }.onFailure {
