@@ -1979,12 +1979,4 @@
   <string name="assistant_page_local_tools_morning_briefing_feeds_label">晨報 RSS/Atom 訂閱源 URL</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_desc">每行一個公網 HTTP/HTTPS 訂閱位址（最多 5 個，自動去重）</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_placeholder">https://example.com/feed.xml</string>
-  <string name="chat_workspace_file_open">開啟</string>
-  <string name="chat_workspace_file_actions">工作區檔案操作</string>
-  <string name="chat_workspace_file_more">檢查更多檔案</string>
-  <string name="chat_workspace_file_unavailable">工作區檔案無法使用或已刪除。</string>
-  <string name="chat_workspace_file_missing_names">無法使用或已刪除 · %1$s</string>
-  <string name="chat_workspace_file_unbound">未連結工作區，或檔案路徑無法使用。</string>
-  <string name="chat_workspace_file_delivery_failed">無法傳送工作區檔案。</string>
-  <string name="chat_workspace_file_too_large">檔案過大，無法開啟或分享，請先儲存。</string>
 </resources>

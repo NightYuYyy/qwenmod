@@ -1968,12 +1968,4 @@
   <string name="media_creation_page_add_reference_image">เพิ่มรูปภาพอ้างอิง</string>
   <string name="setting_provider_page_remove_provider_override">ลบการแทนที่ของผู้ให้บริการ</string>
   <string name="error_card_copy_message">คัดลอกข้อความข้อผิดพลาด</string>
-  <string name="chat_workspace_file_open">เปิด</string>
-  <string name="chat_workspace_file_actions">การดำเนินการกับไฟล์ในพื้นที่ทำงาน</string>
-  <string name="chat_workspace_file_more">ตรวจสอบไฟล์เพิ่มเติม</string>
-  <string name="chat_workspace_file_unavailable">ไฟล์ในพื้นที่ทำงานไม่พร้อมใช้งานหรือถูกลบแล้ว</string>
-  <string name="chat_workspace_file_missing_names">ไม่พร้อมใช้งานหรือถูกลบแล้ว · %1$s</string>
-  <string name="chat_workspace_file_unbound">ยังไม่ได้เชื่อมโยงพื้นที่ทำงานหรือไม่สามารถใช้เส้นทางไฟล์ได้</string>
-  <string name="chat_workspace_file_delivery_failed">ไม่สามารถส่งไฟล์จากพื้นที่ทำงานได้</string>
-  <string name="chat_workspace_file_too_large">ไฟล์ใหญ่เกินกว่าจะเปิดหรือแชร์ได้ โปรดบันทึกไฟล์ก่อน</string>
 </resources>

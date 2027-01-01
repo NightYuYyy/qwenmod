@@ -2378,12 +2378,4 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_local_tools_morning_briefing_feeds_label">晨报 RSS/Atom 订阅源 URL</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_desc">每行一个公网 HTTP/HTTPS 订阅地址（最多 5 个，自动去重）</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_placeholder">https://example.com/feed.xml</string>
-  <string name="chat_workspace_file_open">打开</string>
-  <string name="chat_workspace_file_actions">工作区文件操作</string>
-  <string name="chat_workspace_file_more">检查更多文件</string>
-  <string name="chat_workspace_file_unavailable">工作区文件不可用或已删除。</string>
-  <string name="chat_workspace_file_missing_names">不可用或已删除 · %1$s</string>
-  <string name="chat_workspace_file_unbound">未绑定工作区，或文件路径不可用。</string>
-  <string name="chat_workspace_file_delivery_failed">无法交付工作区文件。</string>
-  <string name="chat_workspace_file_too_large">文件过大，无法打开或分享，请先保存。</string>
 </resources>
