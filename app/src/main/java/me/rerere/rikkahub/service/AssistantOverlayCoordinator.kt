@@ -41,13 +41,19 @@ class AssistantOverlayCoordinator(
     val notificationPresence: StateFlow<NotificationPresenceSnapshot> = _notificationPresence.asStateFlow()
     private val notificationPresenceLock = Any()
 
-    fun onVoiceSessionShown(sessionToken: Any, conversationId: Uuid? = null, minimized: Boolean = false) {
+    fun onVoiceSessionShown(
+        sessionToken: Any,
+        conversationId: Uuid? = null,
+        minimized: Boolean = false,
+        visible: Boolean = true,
+    ) {
         synchronized(notificationPresenceLock) {
-            _state.update { it.copy(activeSession = VoiceOverlaySessionState(sessionToken, conversationId, minimized)) }
+            val session = VoiceOverlaySessionState(sessionToken, conversationId, minimized, visualVisible = visible)
+            _state.update { it.copy(activeSession = session) }
             publishPresence(
                 sessionToken = sessionToken,
                 conversationId = conversationId,
-                visible = true,
+                visible = visible,
                 attached = conversationId != null,
                 systemAudible = false,
             )
@@ -58,9 +64,15 @@ class AssistantOverlayCoordinator(
         synchronized(notificationPresenceLock) {
             _state.update { state ->
                 val session = state.activeSession
-                if (session?.sessionToken ===
-                    sessionToken) {
-                    state.copy(activeSession = session.copy(conversationId = conversationId))
+                if (session?.sessionToken === sessionToken) {
+                    // The first binding can follow playback. A rebind must not inherit another chat's audio.
+                    val switched = session.conversationId != null && session.conversationId != conversationId
+                    state.copy(
+                        activeSession = session.copy(
+                            conversationId = conversationId,
+                            systemAudible = session.systemAudible && !switched,
+                        ),
+                    )
                 } else {
                     state
                 }

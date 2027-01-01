@@ -175,12 +175,21 @@ class NotificationSilencePolicyTest {
     }
 
     @Test
-    fun errorsApprovalsAndTestsAreAlwaysLoud() {
-        listOf(NotificationKind.ERROR, NotificationKind.APPROVAL, NotificationKind.TEST).forEach { kind ->
+    fun nonCompletionNotificationsRemainLoudEvenWhenBothRoutesAreAvailable() {
+        listOf(
+            NotificationKind.ERROR,
+            NotificationKind.APPROVAL,
+            NotificationKind.VERIFICATION,
+            NotificationKind.PAYMENT,
+            NotificationKind.PASSWORD,
+            NotificationKind.TEST,
+            NotificationKind.ALARM,
+            NotificationKind.REMINDER,
+        ).forEach { kind ->
             assertEquals(
                 kind.name,
                 NotificationSilence.LOUD,
-                NotificationSilencePolicy(kind, reachable, true, sameConversation = true),
+                NotificationSilencePolicy(kind, reachable.copy(visual = true), true, sameConversation = true),
             )
             assertEquals(
                 kind.name,
@@ -192,15 +201,9 @@ class NotificationSilencePolicyTest {
 
     @Test
     fun issueMatrixCoversReachabilityKindAndConversationIsolation() {
-        val kinds = listOf(
-            NotificationKind.COMPLETION,
-            NotificationKind.ERROR,
-            NotificationKind.APPROVAL,
-            NotificationKind.TEST,
-        )
         listOf(true, false).forEach { isReachable ->
             listOf(true, false).forEach { sameConversation ->
-                kinds.forEach { kind ->
+                NotificationKind.entries.forEach { kind ->
                     val result = NotificationSilencePolicy(
                         kind = kind,
                         presence = reachable.copy(reachable = isReachable),
@@ -216,6 +219,28 @@ class NotificationSilencePolicyTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun hiddenSessionCannotCarryAudioIntoAnotherConversationOrWake() {
+        val coordinator = AssistantOverlayCoordinator()
+        val token = Any()
+        coordinator.onVoiceSessionShown(token, conversation, visible = false)
+        coordinator.onConversationAudibilityChanged(conversation, true)
+        assertTrue(coordinator.notificationPresence.value.ttsReachable)
+
+        coordinator.onVoiceSessionConversationBound(token, otherConversation)
+        coordinator.onConversationAudibilityChanged(conversation, true)
+        assertFalse(coordinator.notificationPresence.value.systemAudible)
+        assertNull(coordinator.currentPresenceFor(otherConversation))
+
+        val nextToken = Any()
+        coordinator.onVoiceSessionShown(nextToken, otherConversation, visible = false)
+        coordinator.onVoiceSessionAudibilityChanged(token, true)
+        coordinator.onVoiceSessionVisualChanged(token, true)
+        assertNull(coordinator.currentPresenceFor(otherConversation))
+        coordinator.onVoiceSessionVisualChanged(nextToken, true)
+        assertTrue(coordinator.notificationPresence.value.visual)
     }
 
     @Test

@@ -64,6 +64,20 @@ internal enum class AssistantTtsPlaybackTerminal {
 /** A provider or player error is terminal and should surface through the voice error state. */
 internal class AssistantTtsPlaybackException(message: String) : IllegalStateException(message)
 
+/** Hold transient focus only for the lifetime of this player, including interrupted playback. */
+internal inline fun withAssistantTtsFocus(
+    request: () -> Boolean,
+    abandon: () -> Unit,
+    play: () -> Unit,
+) {
+    if (!request()) return
+    try {
+        play()
+    } finally {
+        abandon()
+    }
+}
+
 /**
  * Wait for one TTS request to reach a terminal state. Playback can briefly report [Playing]
  * before [isSpeaking] changes, so completion is based on both signals. An idle/ended player
@@ -207,43 +221,44 @@ class AssistantVoiceCoordinator internal constructor(
                         focusGranted.set(change == AudioManager.AUDIOFOCUS_GAIN)
                     }
                     .build()
-                val player = TtsController(context.applicationContext, ttsManager)
-                try {
-                    focusGranted.set(
-                        audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED,
-                    )
-                    player.setProvider(provider)
-                    player.setSpeed(settings.defaultTTSPlaybackSpeed)
-                    player.speak(text)
-                    awaitAssistantTtsPlayback(
-                        playbackState = player.playbackState,
-                        isSpeaking = player.isSpeaking,
-                        error = player.error,
-                        audioFocusGranted = focusGranted::get,
-                        onState = { playback, error, speaking ->
-                            val volume = runCatching {
-                                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            }.getOrDefault(0)
-                            val muted = runCatching {
-                                audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
-                            }.getOrDefault(true)
-                            onSystemAudibleChanged(
-                                NotificationAudioState(
-                                    speaking = speaking,
-                                    playbackPlaying = playback.status == PlaybackStatus.Playing,
-                                    volume = volume,
-                                    muted = muted,
-                                    audioFocusGranted = focusGranted.get(),
-                                    ttsError = error != null || playback.status == PlaybackStatus.Error,
-                                ).systemAudible,
-                            )
-                            if (playback.status == PlaybackStatus.Playing) trace?.firstAudio()
-                        },
-                    )
-                } finally {
-                    onSystemAudibleChanged(false)
-                    audioManager.abandonAudioFocusRequest(focusRequest)
-                    player.dispose()
+                withAssistantTtsFocus(
+                    request = { audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED },
+                    abandon = { audioManager.abandonAudioFocusRequest(focusRequest) },
+                ) {
+                    focusGranted.set(true)
+                    val player = TtsController(context.applicationContext, ttsManager)
+                    try {
+                        player.setProvider(provider)
+                        player.setSpeed(settings.defaultTTSPlaybackSpeed)
+                        player.speak(text)
+                        awaitAssistantTtsPlayback(
+                            playbackState = player.playbackState,
+                            isSpeaking = player.isSpeaking,
+                            error = player.error,
+                            audioFocusGranted = focusGranted::get,
+                            onState = { playback, error, speaking ->
+                                val volume = runCatching {
+                                    audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                }.getOrDefault(0)
+                                val muted = runCatching {
+                                    audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
+                                }.getOrDefault(true)
+                                onSystemAudibleChanged(
+                                    NotificationAudioState(
+                                        speaking = speaking,
+                                        playbackPlaying = playback.status == PlaybackStatus.Playing,
+                                        volume = volume,
+                                        muted = muted,
+                                        audioFocusGranted = focusGranted.get(),
+                                        ttsError = error != null || playback.status == PlaybackStatus.Error,
+                                    ).systemAudible,
+                                )
+                                if (playback.status == PlaybackStatus.Playing) trace?.firstAudio()
+                            },
+                        )
+                    } finally {
+                        player.dispose()
+                    }
                 }
             }
         },

@@ -29,6 +29,32 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class AssistantVoiceCoordinatorTest {
+    @Test fun transientFocusIsReleasedOnceOnCancellationCompletionAndFailure() = runTest {
+        var releases = 0
+        val release = { releases += 1 }
+        val playback = launch {
+            withAssistantTtsFocus(request = { true }, abandon = release) { awaitCancellation() }
+        }
+        runCurrent()
+        assertEquals(0, releases)
+        playback.cancelAndJoin()
+        assertEquals(1, releases)
+
+        withAssistantTtsFocus(request = { true }, abandon = release) { }
+        assertEquals(2, releases)
+        try {
+            withAssistantTtsFocus(request = { true }, abandon = release) {
+                throw AssistantTtsPlaybackException("decoder")
+            }
+            fail("Playback failure must propagate")
+        } catch (e: AssistantTtsPlaybackException) {
+            assertEquals("decoder", e.message)
+        }
+        assertEquals(3, releases)
+        withAssistantTtsFocus(request = { false }, abandon = release) { fail("No focus was granted") }
+        assertEquals(3, releases)
+    }
+
     @Test fun ttsCompletionLoopHasExplicitTerminalStatesAndADeadline() = runTest {
         val playback = MutableStateFlow(PlaybackState())
         val speaking = MutableStateFlow(false)

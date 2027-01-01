@@ -1,9 +1,14 @@
 package me.rerere.rikkahub.service
 
+import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID
+import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.data.event.AppEvent
+import me.rerere.rikkahub.silentCompletionChannel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,6 +20,17 @@ import kotlin.concurrent.thread
 import kotlin.uuid.Uuid
 
 class ChatNotificationManagerTest {
+    @Test
+    fun silentCompletionChannelIsSeparateLowImportanceAndQuiet() {
+        val channel = silentCompletionChannel("Silent replies")
+        assertEquals("chat_completed_silent", channel.id)
+        assertFalse(channel.id == CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID)
+        assertFalse(channel.id == CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID)
+        assertEquals(NotificationManagerCompat.IMPORTANCE_LOW, channel.importance)
+        assertEquals(null, channel.sound)
+        assertFalse(channel.shouldVibrate())
+    }
+
     @Test
     fun bindingKeepsLiveUpdateButClearsCompletedNotification() = runTest {
         val coordinator = AssistantOverlayCoordinator()
@@ -107,11 +123,64 @@ class ChatNotificationManagerTest {
         val cancelled = mutableListOf<Int>()
         val notifications = ChatNotificationOwners { cancelled += it }
         backgroundScope.launch { notifications.observeBindings(coordinator) }
-        notifications.postCompleted(conversation, silent = true) { true }
+        coordinator.onVoiceSessionShown(token, conversation)
+        val revision = coordinator.notificationPresence.value.revision
+        notifications.postCompletedGuarded(conversation, coordinator, revision, screenVisible = true) {
+            assertEquals(NotificationSilence.SILENT, it)
+            true
+        }
+        coordinator.onVoiceSessionHidden(token)
+        testScheduler.runCurrent()
         coordinator.onVoiceSessionShown(token)
         coordinator.onVoiceSessionConversationBound(token, conversation)
         testScheduler.runCurrent()
         assertEquals(emptyList<Int>(), cancelled)
+    }
+
+    @Test
+    fun lockedOrSleepingScreenRequiresVerifiedAudioForSilence() {
+        val coordinator = AssistantOverlayCoordinator()
+        val conversation = Uuid.random()
+        val token = Any()
+        coordinator.onVoiceSessionShown(token, conversation, minimized = true)
+        val owners = ChatNotificationOwners { }
+        val posted = mutableListOf<NotificationSilence>()
+        fun post() {
+            val revision = coordinator.notificationPresence.value.revision
+            owners.postCompletedGuarded(conversation, coordinator, revision, screenVisible = false) {
+                posted += it
+                true
+            }
+        }
+        post()
+        coordinator.onConversationAudibilityChanged(conversation, true)
+        post()
+        coordinator.onConversationAudibilityChanged(conversation, false)
+        post()
+        assertEquals(listOf(NotificationSilence.NORMAL, NotificationSilence.SILENT, NotificationSilence.NORMAL), posted)
+    }
+
+    @Test
+    fun hideAndReopenDuringLiveUpdateHoldInvalidatesTheOriginalRevision() = runTest {
+        val coordinator = AssistantOverlayCoordinator()
+        val token = Any()
+        val conversation = Uuid.random()
+        coordinator.onVoiceSessionShown(token, conversation)
+        val revision = coordinator.notificationPresence.value.revision
+        val posted = mutableListOf<NotificationSilence>()
+        val owners = ChatNotificationOwners { }
+        val delivery = launch {
+            delay(LIVE_UPDATE_COMPLETED_HOLD_MS)
+            owners.postCompletedGuarded(conversation, coordinator, revision, screenVisible = true) {
+                posted += it
+                true
+            }
+        }
+        testScheduler.runCurrent()
+        coordinator.onVoiceSessionVisualChanged(token, false)
+        coordinator.onVoiceSessionVisualChanged(token, true)
+        delivery.join()
+        assertEquals(listOf(NotificationSilence.NORMAL), posted)
     }
 
     @Test
@@ -129,14 +198,13 @@ class ChatNotificationManagerTest {
         val switchFinished = CountDownLatch(1)
         val completionSawCurrentPresence = AtomicBoolean(false)
         val observedRevision = coordinator.notificationPresence.value.revision
+        val owners = ChatNotificationOwners { }
         val completion = thread(start = true) {
-            coordinator.withNotificationPresenceLock {
+            owners.postCompletedGuarded(conversation, coordinator, observedRevision, screenVisible = true) {
                 entered.countDown()
-                release.await()
-                val revision = coordinator.notificationPresence.value.revision
-                completionSawCurrentPresence.set(
-                    coordinator.currentPresenceFor(conversation, revision) != null,
-                )
+                release.await(5, TimeUnit.SECONDS)
+                completionSawCurrentPresence.set(it == NotificationSilence.SILENT)
+                true
             }
         }
         assertTrue(entered.await(1, TimeUnit.SECONDS))
@@ -157,15 +225,11 @@ class ChatNotificationManagerTest {
         assertTrue(coordinator.currentPresenceFor(nextConversation) != null)
         assertEquals(null, coordinator.currentPresenceFor(conversation))
 
-        var staleCompletionWasSilent = false
-        val owners = ChatNotificationOwners { }
-        owners.postCompletedGuarded(conversation) {
-            coordinator.withNotificationPresenceLock {
-                val stillCurrent = coordinator.currentPresenceFor(conversation, observedRevision) != null
-                staleCompletionWasSilent = stillCurrent
-                ChatNotificationOwners.CompletedPost(posted = true, silent = stillCurrent)
-            }
+        var staleCompletion: NotificationSilence? = null
+        owners.postCompletedGuarded(conversation, coordinator, observedRevision, screenVisible = true) {
+            staleCompletion = it
+            true
         }
-        assertFalse(staleCompletionWasSilent)
+        assertEquals(NotificationSilence.NORMAL, staleCompletion)
     }
 }

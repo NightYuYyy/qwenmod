@@ -71,15 +71,25 @@ import java.io.File
 private const val TAG = "RikkaHubApp"
 
 const val CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID = "chat_completed"
+const val CHAT_COMPLETED_SILENT_NOTIFICATION_CHANNEL_ID = "chat_completed_silent"
 // 旧版 chat_live_update 渠道以 IMPORTANCE_LOW 创建，系统无法再抬高重要度；改用新渠道并删除旧渠道。
 const val CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update_v2"
 private const val LEGACY_CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID = "chat_live_update"
-const val CHAT_COMPLETED_SILENT_NOTIFICATION_CHANNEL_ID = "chat_completed_silent"
 const val WEB_SERVER_NOTIFICATION_CHANNEL_ID = "web_server"
 const val MEDIA_CREATION_NOTIFICATION_CHANNEL_ID = "media_creation"
 const val MEMORY_DREAM_NOTIFICATION_CHANNEL_ID = "memory_dream"
 const val ALARM_REMINDER_NOTIFICATION_CHANNEL_ID = "alarm_reminder"
 const val ALARM_CLOCK_NOTIFICATION_CHANNEL_ID = "alarm_clock"
+
+internal fun silentCompletionChannel(name: String): NotificationChannelCompat =
+    NotificationChannelCompat.Builder(
+        CHAT_COMPLETED_SILENT_NOTIFICATION_CHANNEL_ID,
+        NotificationManagerCompat.IMPORTANCE_LOW,
+    )
+        .setName(name)
+        .setVibrationEnabled(false)
+        .setSound(null, null)
+        .build()
 
 class RikkaHubApp : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader =
@@ -364,15 +374,9 @@ class RikkaHubApp : Application(), SingletonImageLoader.Factory {
             .setVibrationEnabled(true)
             .build()
 
-        val chatCompletedSilentChannel = NotificationChannelCompat
-            .Builder(
-                CHAT_COMPLETED_SILENT_NOTIFICATION_CHANNEL_ID,
-                NotificationManagerCompat.IMPORTANCE_LOW,
-            )
-            .setName(getString(R.string.notification_channel_chat_completed_silent))
-            .setVibrationEnabled(false)
-            .setSound(null, null)
-            .build()
+        val chatCompletedSilentChannel = silentCompletionChannel(
+            getString(R.string.notification_channel_chat_completed_silent),
+        )
 
         val alarmReminderChannel = NotificationChannelCompat
             .Builder(ALARM_REMINDER_NOTIFICATION_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_HIGH)

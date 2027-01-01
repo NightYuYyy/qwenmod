@@ -238,9 +238,12 @@ private class CustomTtsStateImpl(
     override fun cleanup() {
         currentJob?.cancel()
         currentJob = null
-        controller.dispose()
-        audioFocusRequest?.let(audioManager::abandonAudioFocusRequest)
-        _audioFocusGranted.value = false
         scope.cancel()
+        try {
+            controller.dispose()
+        } finally {
+            _audioFocusGranted.value = false
+            audioFocusRequest?.let(audioManager::abandonAudioFocusRequest)
+        }
     }
 }

@@ -1,10 +1,12 @@
 package me.rerere.rikkahub.service
 
 import android.app.Application
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
@@ -52,8 +54,6 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
     private var lastCompletedNotificationConversationId: Uuid? = null
     private var lastCompletedNotificationSilent = false
 
-    internal data class CompletedPost(val posted: Boolean, val silent: Boolean)
-
     fun postLiveUpdate(conversationId: Uuid, now: Long, post: () -> Boolean) {
         val lastSentAt = liveUpdateLastSentAt[conversationId]
         if (lastSentAt != null && now - lastSentAt < LIVE_UPDATE_NOTIFICATION_THROTTLE_MS) return
@@ -78,12 +78,29 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
         }
     }
 
-    /** Record the final alert level selected while the presence guard was held. */
-    fun postCompletedGuarded(conversationId: Uuid, post: () -> CompletedPost) {
-        val result = post()
-        if (result.posted) {
-            lastCompletedNotificationConversationId = conversationId
-            lastCompletedNotificationSilent = result.silent
+    /** Check the observed route and post under one lock so a concurrent rebind cannot change the decision. */
+    fun postCompletedGuarded(
+        conversationId: Uuid,
+        coordinator: AssistantOverlayCoordinator,
+        observedRevision: Long,
+        screenVisible: Boolean,
+        post: (NotificationSilence) -> Boolean,
+    ) {
+        coordinator.withNotificationPresenceLock {
+            val snapshot = coordinator.currentPresenceFor(conversationId, observedRevision)
+            val silence = if (snapshot == null) {
+                NotificationSilence.NORMAL
+            } else {
+                // A locked or sleeping display cannot prove a visual route. TTS is independent.
+                val presence = if (screenVisible) snapshot else snapshot.copy(visible = false)
+                NotificationSilencePolicy(
+                    kind = NotificationKind.COMPLETION,
+                    presence = presence.toPolicyPresence(),
+                    systemAudible = presence.systemAudible,
+                    sameConversation = presence.conversationId == conversationId,
+                )
+            }
+            postCompleted(conversationId, silent = silence == NotificationSilence.SILENT) { post(silence) }
         }
     }
 
@@ -107,7 +124,7 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
         coordinator.state.map { it.activeSession?.conversationId }.distinctUntilChanged().collect { boundId ->
             if (boundId == null) return@collect
             // 悬浮球/悬浮小窗开始对话时，Live Update 仍要跟随生成进度展示在流体云/胶囊上；
-            // 只有“生成完成”通知在打开对应会话后需要清掉。
+            // 打开对应会话时仅清掉普通完成通知，静默完成通知保留在通知中心。
             if (lastCompletedNotificationConversationId == boundId && !lastCompletedNotificationSilent) {
                 lastCompletedNotificationConversationId = null
                 lastCompletedNotificationSilent = false
@@ -225,6 +242,9 @@ class ChatNotificationManager(
     private fun handleGenerationEnded(event: AppEvent.ChatGenerationEnded) {
         // 取消生成时 finally 与 catch 可能连续发出两条结束事件，保留已经发布的完成态
         if (liveUpdateHoldJob?.isActive == true && heldConversationId == event.conversationId) return
+        // Capture before the Live Update hold. A hide or switch during the delay invalidates silence
+        // even if the same conversation is visible again when the notification is delivered.
+        val observedRevision = overlayCoordinator.notificationPresence.value.revision
         activeConversations.remove(event.conversationId)
         val otherRunning = hasOtherActiveGenerations(event.conversationId)
 
@@ -235,7 +255,7 @@ class ChatNotificationManager(
         if (!liveUpdateEnabled) {
             cancelLiveUpdateHold()
             cancelLiveUpdate(event.conversationId)
-            maybePostCompletedNotification(event)
+            maybePostCompletedNotification(event, observedRevision)
             return
         }
 
@@ -250,7 +270,7 @@ class ChatNotificationManager(
             // 还有其他生成正在进行：不能把它的 Live Update 覆盖成本会话的“完成”状态
             cancelLiveUpdateHold()
             cancelLiveUpdate(event.conversationId)
-            maybePostCompletedNotification(event)
+            maybePostCompletedNotification(event, observedRevision)
             return
         }
 
@@ -266,7 +286,7 @@ class ChatNotificationManager(
         }
         if (!posted) {
             cancelLiveUpdate(event.conversationId)
-            maybePostCompletedNotification(event)
+            maybePostCompletedNotification(event, observedRevision)
             return
         }
 
@@ -284,44 +304,25 @@ class ChatNotificationManager(
                     // 通知 ID 已被新一轮生成的前台服务覆盖，不能误取消
                     forgetLiveUpdate(event.conversationId)
             }
-            maybePostCompletedNotification(event)
+            maybePostCompletedNotification(event, observedRevision)
         }
     }
 
-    private fun maybePostCompletedNotification(event: AppEvent.ChatGenerationEnded) {
+    private fun maybePostCompletedNotification(event: AppEvent.ChatGenerationEnded, observedRevision: Long) {
         val contentPreview = event.contentPreview ?: return
         if (isForeground.value) return
         if (!settingsStore.settingsFlow.value.displaySetting.enableNotificationOnMessageGeneration) return
-        // Capture the route revision at event handling time. Any hide, rebind, or visual/audible
-        // transition before delivery invalidates a quiet decision and falls back to normal.
-        val observedRevision = overlayCoordinator.withNotificationPresenceLock {
-            overlayCoordinator.notificationPresence.value.revision
-        }
-        notifications.postCompletedGuarded(event.conversationId) {
-            // Presence mutation and notification delivery share one lock. This keeps a hide or
-            // conversation switch from landing between the final check and a silent notify().
-            overlayCoordinator.withNotificationPresenceLock {
-                val snapshot = overlayCoordinator.currentPresenceFor(event.conversationId, observedRevision)
-                val silence = if (snapshot != null) {
-                    NotificationSilencePolicy(
-                        kind = NotificationKind.COMPLETION,
-                        presence = snapshot.toPolicyPresence(),
-                        systemAudible = snapshot.systemAudible,
-                        sameConversation = snapshot.conversationId == event.conversationId,
-                    )
-                } else {
-                    NotificationSilence.NORMAL
-                }
-                ChatNotificationOwners.CompletedPost(
-                    posted = sendGenerationDoneNotification(
-                        event.conversationId,
-                        event.senderName,
-                        contentPreview,
-                        silence,
-                    ),
-                    silent = silence == NotificationSilence.SILENT,
-                )
-            }
+        val screenVisible = runCatching {
+            context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+                context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+        }.getOrDefault(false)
+        notifications.postCompletedGuarded(
+            event.conversationId,
+            overlayCoordinator,
+            observedRevision,
+            screenVisible,
+        ) { silence ->
+            sendGenerationDoneNotification(event.conversationId, event.senderName, contentPreview, silence)
         }
     }
 

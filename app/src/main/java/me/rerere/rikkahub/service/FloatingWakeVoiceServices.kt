@@ -617,7 +617,8 @@ private class FloatingWakeVoiceSession(context: Context) : VoiceInteractionSessi
         val acting = koin.get<PhoneUseManager>().acting
         val token = WakeSessionToken()
         sessionToken = token
-        coordinator.onVoiceSessionShown(token, stash?.conversationId)
+        // A retry can reuse an already hidden host. setCaptureHidden then has no change to publish.
+        coordinator.onVoiceSessionShown(token, stash?.conversationId, visible = !hidden)
         driver?.onHide()
         driver = null
         conversationId = null
