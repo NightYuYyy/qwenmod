@@ -147,8 +147,13 @@ fun SettingSearchDetailPage(
                             onUpdateOptions = { save(it) }
                         )
 
-                        ProvideTextStyle(MaterialTheme.typography.labelMedium) {
-                            SearchService.getService(options).Description()
+                        val service = remember(options) {
+                            runCatching { SearchService.getService(options) }.getOrNull()
+                        }
+                        if (service != null) {
+                            ProvideTextStyle(MaterialTheme.typography.labelMedium) {
+                                service.Description()
+                            }
                         }
                     }
                 }
@@ -211,9 +216,7 @@ private fun SearchServiceOptionsEditor(
         is SearchServiceOptions.BochaOptions -> {
             BochaOptions(options) { onUpdateOptions(it) }
         }
-        is SearchServiceOptions.RikkaHubOptions -> {
-            RikkaHubOptions(options) { onUpdateOptions(it) }
-        }
+        is SearchServiceOptions.RikkaHubOptions -> Unit
         is SearchServiceOptions.GrokOptions -> {
             GrokOptions(options) { onUpdateOptions(it) }
         }
@@ -280,12 +283,19 @@ private fun SearchTestSection(
                             testing = true
                             result = null
                             scope.launch {
-                                val service = SearchService.getService(options)
-                                val params = JsonObject(
-                                    mapOf("query" to JsonPrimitive(query))
-                                )
-                                result = service.search(params, commonOptions, options)
-                                testing = false
+                                result = try {
+                                    val service = SearchService.getService(options)
+                                    val params = JsonObject(
+                                        mapOf("query" to JsonPrimitive(query))
+                                    )
+                                    service.search(params, commonOptions, options)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                } finally {
+                                    testing = false
+                                }
                             }
                         }
                     },
@@ -903,49 +913,6 @@ internal fun BochaOptions(
             )
         }
     )
-}
-
-@Composable
-internal fun RikkaHubOptions(
-    options: SearchServiceOptions.RikkaHubOptions,
-    onUpdateOptions: (SearchServiceOptions.RikkaHubOptions) -> Unit
-) {
-    FormItem(
-        label = {
-            Text(stringResource(R.string.search_detail_api_key))
-        }
-    ) {
-        OutlinedTextField(
-            value = options.apiKey,
-            onValueChange = {
-                onUpdateOptions(options.copy(apiKey = it))
-            },
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-
-    FormItem(
-        label = {
-            Text(stringResource(R.string.search_detail_depth))
-        }
-    ) {
-        val depthOptions = listOf("standard", "deep")
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            depthOptions.forEachIndexed { index, depth ->
-                SegmentedButton(
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = depthOptions.size),
-                    onClick = {
-                        onUpdateOptions(options.copy(depth = depth))
-                    },
-                    selected = options.depth == depth
-                ) {
-                    Text(depth.replaceFirstChar { it.uppercase() })
-                }
-            }
-        }
-    }
 }
 
 @Composable

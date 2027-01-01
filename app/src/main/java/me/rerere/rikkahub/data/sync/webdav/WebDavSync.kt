@@ -30,12 +30,24 @@ class WebDavSync(
     }
 
     suspend fun backup(config: WebDavConfig) = withContext(Dispatchers.IO) {
+        val includeDatabase = WebDavConfig.BackupItem.DATABASE in config.items
+        val includeSettings = WebDavConfig.BackupItem.SETTINGS in config.items
+        val includeFiles = WebDavConfig.BackupItem.FILES in config.items
+        val includeWorkspace = WebDavConfig.BackupItem.WORKSPACE in config.items
+        val fileName = BackupManager.backupFileName(
+            includeDatabase = includeDatabase,
+            includeSettings = includeSettings,
+            includeFiles = includeFiles,
+            includeWorkspace = includeWorkspace,
+        )
         val file = backupManager.newArchiveFile()
         try {
             backupManager.createBackup(
                 archive = file,
-                includeDatabase = WebDavConfig.BackupItem.DATABASE in config.items,
-                includeFiles = WebDavConfig.BackupItem.FILES in config.items,
+                includeDatabase = includeDatabase,
+                includeSettings = includeSettings,
+                includeFiles = includeFiles,
+                includeWorkspace = includeWorkspace,
             )
             val client = getClient(config)
 
@@ -44,12 +56,12 @@ class WebDavSync(
 
             // Upload the backup file
             client.put(
-                path = file.name,
+                path = fileName,
                 file = file,
                 contentType = "application/zip"
             ).getOrThrow()
 
-            Log.i(TAG, "backup: Uploaded ${file.name} (${file.length().fileSizeToString()})")
+            Log.i(TAG, "backup: Uploaded $fileName (${file.length().fileSizeToString()})")
         } finally {
             // Clean up temp file
             file.delete()
@@ -65,7 +77,7 @@ class WebDavSync(
         val resources = client.list().getOrThrow()
 
         resources
-            .filter { !it.isCollection && it.displayName.startsWith("backup_") && it.displayName.endsWith(".zip") }
+            .filter { !it.isCollection && BackupManager.isBackupFileName(it.displayName) }
             .map { resource ->
                 WebDavBackupItem(
                     href = resource.href,
@@ -112,7 +124,9 @@ class WebDavSync(
     private suspend fun restoreFromBackupFile(backupFile: File, config: WebDavConfig) = backupManager.stageRestore(
         archive = backupFile,
         includeDatabase = WebDavConfig.BackupItem.DATABASE in config.items,
+        includeSettings = WebDavConfig.BackupItem.SETTINGS in config.items,
         includeFiles = WebDavConfig.BackupItem.FILES in config.items,
+        includeWorkspace = WebDavConfig.BackupItem.WORKSPACE in config.items,
     )
 }
 

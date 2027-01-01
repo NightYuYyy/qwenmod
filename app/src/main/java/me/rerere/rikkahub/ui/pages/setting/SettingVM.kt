@@ -29,8 +29,6 @@ class SettingVM(
         .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     fun updateSettings(fn: (Settings) -> Settings) {
-        viewModelScope.launch {
-            settingsStore.update(fn)
-        }
+        settingsStore.updateAsync(fn)
     }
 }

@@ -135,7 +135,7 @@ val dataSourceModule = module {
     }
 
     single {
-        UsageRecorder(dao = get(), scope = get<AppScope>())
+        UsageRecorder(dao = get(), scope = get<AppScope>(), settingsStore = get())
     }
 
     single {

@@ -24,6 +24,7 @@ import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.S3BackupItem
 import me.rerere.rikkahub.data.sync.S3Sync
+import me.rerere.rikkahub.data.sync.s3.S3Config
 import me.rerere.rikkahub.data.sync.importer.ChatboxImporter
 import me.rerere.rikkahub.data.sync.importer.CherryStudioProviderImporter
 import me.rerere.rikkahub.data.sync.importer.DeepSeekImportResult
@@ -36,9 +37,15 @@ import me.rerere.rikkahub.utils.deleteExportTarget
 import me.rerere.rikkahub.utils.exportViaTempFile
 import me.rerere.rikkahub.utils.openOutputStreamForOverwrite
 import java.io.File
+import kotlin.uuid.Uuid
 
 private const val TAG = "BackupVM"
 private const val WEBDAV_CONFIG_RELOAD_DEBOUNCE_MS = 700L
+private const val S3_CONFIG_RELOAD_DEBOUNCE_MS = 700L
+private val DEFAULT_BACKUP_ITEMS = listOf(
+    WebDavConfig.BackupItem.DATABASE,
+    WebDavConfig.BackupItem.SETTINGS,
+)
 
 enum class LocalImportSource { BACKUP, CHATBOX, CHERRY_STUDIO, DEEPSEEK }
 
@@ -66,9 +73,11 @@ class BackupVM(
 
     val webDavBackupItems = MutableStateFlow<UiState<List<WebDavBackupItem>>>(UiState.Idle)
     val s3BackupItems = MutableStateFlow<UiState<List<S3BackupItem>>>(UiState.Idle)
-    val localBackupItems = MutableStateFlow(WebDavConfig.BackupItem.entries.toList())
+    val localBackupItems = MutableStateFlow(DEFAULT_BACKUP_ITEMS)
     private var webDavReloadJob: Job? = null
+    private var s3ReloadJob: Job? = null
     private var webDavLoadJob: Job? = null
+    private var s3LoadJob: Job? = null
 
     // MOD: 本地导出/导入放在 VM 作用域里跑，切换标签页不会中断，复制和解析都在 IO 线程
     private val localTaskRunner = SingleTaskRunner<LocalBackupTask, DeepSeekImportResult?>(viewModelScope)
@@ -76,8 +85,26 @@ class BackupVM(
     val localTaskOutcomes = localTaskRunner.outcomes
 
     init {
-        loadBackupFileItems()
-        loadS3BackupFileItems()
+        viewModelScope.launch {
+            val loaded = settingsStore.awaitLoaded()
+            localBackupItems.value = loaded.localBackupItems.ifEmpty { DEFAULT_BACKUP_ITEMS }
+        }
+    }
+
+    private fun Settings.selectedWebDavConfig(): WebDavConfig =
+        webDavConfigs.firstOrNull { it.id == selectedWebDavConfigId }
+            ?: webDavConfigs.firstOrNull()
+            ?: webDavConfig
+
+    private fun Settings.selectedS3Config(): S3Config =
+        s3Configs.firstOrNull { it.id == selectedS3ConfigId }
+            ?: s3Configs.firstOrNull()
+            ?: s3Config
+
+    private fun nextProfileName(prefix: String, existingNames: List<String>): String {
+        var index = existingNames.size + 1
+        while ("$prefix $index" in existingNames) index++
+        return "$prefix $index"
     }
 
     fun updateSettings(fn: (Settings) -> Settings) {
@@ -87,12 +114,68 @@ class BackupVM(
     }
 
     fun updateLocalBackupItems(items: List<WebDavConfig.BackupItem>) {
-        localBackupItems.value = items
+        val selected = items.ifEmpty { DEFAULT_BACKUP_ITEMS }
+        localBackupItems.value = selected
+        viewModelScope.launch {
+            settingsStore.update { it.copy(localBackupItems = selected) }
+        }
+    }
+
+    fun addWebDavConfig(): String {
+        val id = Uuid.random().toString()
+        viewModelScope.launch {
+            settingsStore.update { settings ->
+                val profiles = settings.webDavConfigs.ifEmpty { listOf(settings.webDavConfig) }
+                val config = WebDavConfig(
+                    id = id,
+                    name = nextProfileName("WebDAV", profiles.map { it.name }),
+                )
+                settings.copy(
+                    webDavConfigs = profiles + config,
+                    selectedWebDavConfigId = id,
+                )
+            }
+        }
+        return id
+    }
+
+    fun selectWebDavConfig(id: String) {
+        webDavReloadJob?.cancel()
+        viewModelScope.launch {
+            settingsStore.update { it.copy(selectedWebDavConfigId = id) }
+        }
+    }
+
+    fun deleteWebDavConfig(id: String) {
+        if (settings.value.selectedWebDavConfigId == id) {
+            webDavReloadJob?.cancel()
+        }
+        viewModelScope.launch {
+            settingsStore.update { settings ->
+                val profiles = settings.webDavConfigs
+                if (profiles.size <= 1) return@update settings
+                val remaining = profiles.filterNot { it.id == id }
+                settings.copy(
+                    webDavConfigs = remaining,
+                    selectedWebDavConfigId = settings.selectedWebDavConfigId
+                        .takeIf { selected -> remaining.any { it.id == selected } }
+                        ?: remaining.firstOrNull()?.id.orEmpty(),
+                )
+            }
+        }
     }
 
     fun updateWebDavConfig(newConfig: WebDavConfig) {
         viewModelScope.launch {
-            settingsStore.update { it.copy(webDavConfig = newConfig) }
+            settingsStore.update { settings ->
+                val profiles = settings.webDavConfigs
+                val updated = if (profiles.any { it.id == newConfig.id }) {
+                    profiles.map { if (it.id == newConfig.id) newConfig else it }
+                } else {
+                    profiles + newConfig
+                }
+                settings.copy(webDavConfigs = updated)
+            }
         }
         // 配置每次键盘输入都会变，防抖后再去远端列目录，避免边打字边请求
         webDavReloadJob?.cancel()
@@ -102,7 +185,7 @@ class BackupVM(
         }
     }
 
-    fun loadBackupFileItems(config: WebDavConfig = settings.value.webDavConfig) {
+    fun loadBackupFileItems(config: WebDavConfig = settings.value.selectedWebDavConfig()) {
         webDavLoadJob?.cancel()
         webDavLoadJob = viewModelScope.launch {
             try {
@@ -122,21 +205,21 @@ class BackupVM(
         }
     }
 
-    suspend fun testWebDav(config: WebDavConfig = settings.value.webDavConfig) {
+    suspend fun testWebDav(config: WebDavConfig) {
         webDavSync.testConnection(config)
     }
 
-    suspend fun backup() {
-        webDavSync.backup(settings.value.webDavConfig)
+    suspend fun backupWebDav(config: WebDavConfig) {
+        webDavSync.backup(config)
         recordBackupTime()
     }
 
-    suspend fun restore(item: WebDavBackupItem) {
-        webDavSync.restore(config = settings.value.webDavConfig, item = item)
+    suspend fun restoreWebDav(config: WebDavConfig, item: WebDavBackupItem) {
+        webDavSync.restore(config = config, item = item)
     }
 
-    suspend fun deleteWebDavBackupFile(item: WebDavBackupItem) {
-        webDavSync.deleteBackupFile(settings.value.webDavConfig, item)
+    suspend fun deleteWebDavBackupFile(config: WebDavConfig, item: WebDavBackupItem) {
+        webDavSync.deleteBackupFile(config, item)
     }
 
     /** 导出备份到用户选的位置；已有本地备份任务在进行时忽略（界面此时已禁用入口） */
@@ -176,7 +259,9 @@ class BackupVM(
                 backupManager.createBackup(
                     archive = archive,
                     includeDatabase = WebDavConfig.BackupItem.DATABASE in items,
+                    includeSettings = WebDavConfig.BackupItem.SETTINGS in items,
                     includeFiles = WebDavConfig.BackupItem.FILES in items,
+                    includeWorkspace = WebDavConfig.BackupItem.WORKSPACE in items,
                 )
             },
             openTarget = { context.contentResolver.openOutputStreamForOverwrite(target) },
@@ -196,7 +281,7 @@ class BackupVM(
     private suspend fun restoreFromLocalFile(file: File) {
         webDavSync.restoreFromLocalFile(
             file,
-            settings.value.webDavConfig.copy(items = localBackupItems.value),
+            WebDavConfig(items = localBackupItems.value),
         )
     }
 
@@ -287,38 +372,103 @@ class BackupVM(
     }
 
     // S3 Backup methods
-    fun loadS3BackupFileItems() {
+    fun addS3Config(): String {
+        val id = Uuid.random().toString()
         viewModelScope.launch {
-            runCatching {
-                s3BackupItems.emit(UiState.Loading)
-                s3BackupItems.emit(
-                    value = UiState.Success(
-                        data = s3Sync.listBackupFiles(
-                            config = settings.value.s3Config
-                        )
-                    )
+            settingsStore.update { settings ->
+                val profiles = settings.s3Configs.ifEmpty { listOf(settings.s3Config) }
+                val config = S3Config(
+                    id = id,
+                    name = nextProfileName("S3", profiles.map { it.name }),
                 )
-            }.onFailure {
-                s3BackupItems.emit(UiState.Error(it))
+                settings.copy(
+                    s3Configs = profiles + config,
+                    selectedS3ConfigId = id,
+                )
+            }
+        }
+        return id
+    }
+
+    fun selectS3Config(id: String) {
+        s3ReloadJob?.cancel()
+        viewModelScope.launch {
+            settingsStore.update { it.copy(selectedS3ConfigId = id) }
+        }
+    }
+
+    fun deleteS3Config(id: String) {
+        if (settings.value.selectedS3ConfigId == id) {
+            s3ReloadJob?.cancel()
+        }
+        viewModelScope.launch {
+            settingsStore.update { settings ->
+                val profiles = settings.s3Configs
+                if (profiles.size <= 1) return@update settings
+                val remaining = profiles.filterNot { it.id == id }
+                settings.copy(
+                    s3Configs = remaining,
+                    selectedS3ConfigId = settings.selectedS3ConfigId
+                        .takeIf { selected -> remaining.any { it.id == selected } }
+                        ?: remaining.firstOrNull()?.id.orEmpty(),
+                )
             }
         }
     }
 
-    suspend fun testS3() {
-        s3Sync.testS3(settings.value.s3Config)
+    fun updateS3Config(newConfig: S3Config) {
+        viewModelScope.launch {
+            settingsStore.update { settings ->
+                val profiles = settings.s3Configs
+                val updated = if (profiles.any { it.id == newConfig.id }) {
+                    profiles.map { if (it.id == newConfig.id) newConfig else it }
+                } else {
+                    profiles + newConfig
+                }
+                settings.copy(s3Configs = updated)
+            }
+        }
+        // 与 WebDAV 一致：配置每次键盘输入都会变，防抖后重新列目录，避免边打字边请求
+        s3ReloadJob?.cancel()
+        s3ReloadJob = viewModelScope.launch {
+            delay(S3_CONFIG_RELOAD_DEBOUNCE_MS)
+            loadS3BackupFileItems(newConfig)
+        }
     }
 
-    suspend fun backupToS3() {
-        s3Sync.backupToS3(settings.value.s3Config)
+    fun loadS3BackupFileItems(config: S3Config = settings.value.selectedS3Config()) {
+        s3LoadJob?.cancel()
+        s3LoadJob = viewModelScope.launch {
+            try {
+                s3BackupItems.emit(UiState.Loading)
+                s3BackupItems.emit(
+                    value = UiState.Success(
+                        data = s3Sync.listBackupFiles(config = config)
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                s3BackupItems.emit(UiState.Error(e))
+            }
+        }
+    }
+
+    suspend fun testS3(config: S3Config) {
+        s3Sync.testS3(config)
+    }
+
+    suspend fun backupToS3(config: S3Config) {
+        s3Sync.backupToS3(config)
         recordBackupTime()
     }
 
-    suspend fun restoreFromS3(item: S3BackupItem) {
-        s3Sync.restoreFromS3(config = settings.value.s3Config, item = item)
+    suspend fun restoreFromS3(config: S3Config, item: S3BackupItem) {
+        s3Sync.restoreFromS3(config = config, item = item)
     }
 
-    suspend fun deleteS3BackupFile(item: S3BackupItem) {
-        s3Sync.deleteS3BackupFile(settings.value.s3Config, item)
+    suspend fun deleteS3BackupFile(config: S3Config, item: S3BackupItem) {
+        s3Sync.deleteS3BackupFile(config, item)
     }
 
     private suspend fun recordBackupTime() {

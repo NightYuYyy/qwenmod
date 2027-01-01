@@ -62,6 +62,8 @@ data class Settings(
     val ocrPrompt: String = DEFAULT_OCR_PROMPT,
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
     val providers: List<ProviderSetting> = DEFAULT_PROVIDERS,
+    /** User-entered token prices keyed by provider id and model id. */
+    val tokenPricings: List<TokenPricing> = emptyList(),
     val assistants: List<Assistant> = DEFAULT_ASSISTANTS,
     val assistantTags: List<Tag> = emptyList(),
     val searchServices: List<SearchServiceOptions> = listOf(SearchServiceOptions.DEFAULT),
@@ -70,6 +72,15 @@ data class Settings(
     val mcpServers: List<McpServerConfig> = emptyList(),
     val webDavConfig: WebDavConfig = WebDavConfig(),
     val s3Config: S3Config = S3Config(),
+    // 备份可配置多套 WebDAV/S3；webDavConfig/s3Config 保留为第一套的旧格式兼容字段
+    val webDavConfigs: List<WebDavConfig> = emptyList(),
+    val s3Configs: List<S3Config> = emptyList(),
+    val selectedWebDavConfigId: String = "",
+    val selectedS3ConfigId: String = "",
+    val localBackupItems: List<WebDavConfig.BackupItem> = listOf(
+        WebDavConfig.BackupItem.DATABASE,
+        WebDavConfig.BackupItem.SETTINGS,
+    ),
     // RemoteFileStore 上传临时素材用的桶，和备份的 s3Config 互不影响；items 字段在这里不使用
     val uploadS3Config: S3Config = S3Config(),
     val mediaGenerationProviders: List<MediaGenerationProviderSetting> = emptyList(),
@@ -96,6 +107,22 @@ data class Settings(
         fun dummy() = Settings(init = true)
     }
 }
+
+@Serializable
+data class TokenPricing(
+    val providerId: String,
+    val modelId: String,
+    /** Input price in micro-currency units per million tokens. */
+    val inputPriceMicrosPerMillion: Long = 0,
+    /** Null uses the input price for cache hits. */
+    val cachedPriceMicrosPerMillion: Long? = null,
+    val outputPriceMicrosPerMillion: Long = 0,
+    val currency: String = "CNY",
+    /** Fixed-point multiplier where 1,000,000 means 1x. */
+    val multiplierMicros: Long = 1_000_000,
+    val note: String = "",
+    val updatedAt: Long = 0,
+)
 
 @Serializable
 data class NetworkSetting(
@@ -215,19 +242,31 @@ data class DisplaySetting(
 
 @Serializable
 data class WebDavConfig(
+    val id: String = "",
+    val name: String = "",
     val url: String = "",
     val username: String = "",
     val password: String = "",
-    val path: String = "rikkahub_backups",
+    val path: String = DEFAULT_PATH,
     val items: List<BackupItem> = listOf(
         BackupItem.DATABASE,
-        BackupItem.FILES
+        BackupItem.SETTINGS
     ),
 ) {
+    companion object {
+        const val LEGACY_ID = "webdav-default"
+        const val DEFAULT_PATH = "qwen_backups"
+        const val LEGACY_DEFAULT_PATH = "rikkahub_backups"
+
+        fun defaultName(index: Int): String = "WebDAV $index"
+    }
+
     @Serializable
     enum class BackupItem {
         DATABASE,
+        SETTINGS,
         FILES,
+        WORKSPACE,
     }
 }
 

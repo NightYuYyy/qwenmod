@@ -6,6 +6,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,8 @@ import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.backup.BackupVM
 import me.rerere.rikkahub.ui.pages.backup.components.BackupFileInfo
 import me.rerere.rikkahub.ui.pages.backup.components.BackupFilesSheet
+import me.rerere.rikkahub.ui.pages.backup.components.BackupProfileOption
+import me.rerere.rikkahub.ui.pages.backup.components.BackupProfileSelector
 import me.rerere.rikkahub.ui.pages.backup.components.RemoteBackupLayout
 import me.rerere.rikkahub.ui.pages.backup.components.RemoteBackupStatus
 import me.rerere.rikkahub.ui.pages.backup.components.backupContentItem
@@ -43,7 +46,9 @@ fun WebDavTab(
     onShowRestartDialog: () -> Unit
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val webDavConfig = settings.webDavConfig
+    val profiles = settings.webDavConfigs
+    val webDavConfig = profiles.firstOrNull { it.id == settings.selectedWebDavConfigId }
+        ?: profiles.firstOrNull()
     val backupItemsState by vm.webDavBackupItems.collectAsStateWithLifecycle()
     val toaster = LocalToaster.current
     val context = LocalContext.current
@@ -51,9 +56,14 @@ fun WebDavTab(
     var showBackupFiles by remember { mutableStateOf(false) }
     var restoringItemId by remember { mutableStateOf<String?>(null) }
     var isBackingUp by remember { mutableStateOf(false) }
+    if (webDavConfig == null) return
 
     fun updateWebDavConfig(newConfig: WebDavConfig) {
         vm.updateWebDavConfig(newConfig)
+    }
+
+    LaunchedEffect(webDavConfig.id) {
+        vm.loadBackupFileItems(webDavConfig)
     }
 
     RemoteBackupLayout(
@@ -84,8 +94,8 @@ fun WebDavTab(
             scope.launch {
                 isBackingUp = true
                 runCatching {
-                    vm.backup()
-                    vm.loadBackupFileItems()
+                    vm.backupWebDav(webDavConfig)
+                    vm.loadBackupFileItems(webDavConfig)
                     toaster.show(
                         context.getString(R.string.backup_page_backup_success),
                         type = ToastType.Success
@@ -109,6 +119,13 @@ fun WebDavTab(
                 vm.loadBackupFileItems(webDavConfig)
                 showBackupFiles = true
             },
+        )
+
+        BackupProfileSelector(
+            profiles = profiles.map { BackupProfileOption(it.id, it.name, it.url) },
+            selectedId = webDavConfig.id,
+            onSelect = { vm.selectWebDavConfig(it) },
+            onDelete = { vm.deleteWebDavConfig(it) },
         )
 
         CardGroup {
@@ -175,7 +192,9 @@ fun WebDavTab(
             ) { item ->
                 when (item) {
                     WebDavConfig.BackupItem.DATABASE -> stringResource(R.string.backup_page_chat_records)
+                    WebDavConfig.BackupItem.SETTINGS -> stringResource(R.string.backup_page_settings)
                     WebDavConfig.BackupItem.FILES -> stringResource(R.string.backup_page_files)
+                    WebDavConfig.BackupItem.WORKSPACE -> stringResource(R.string.backup_page_workspace)
                 }
             }
         }
@@ -190,12 +209,12 @@ fun WebDavTab(
             onDelete = { item ->
                 scope.launch {
                     runCatching {
-                        vm.deleteWebDavBackupFile(item)
+                        vm.deleteWebDavBackupFile(webDavConfig, item)
                         toaster.show(
                             context.getString(R.string.backup_page_delete_success),
                             type = ToastType.Success
                         )
-                        vm.loadBackupFileItems()
+                        vm.loadBackupFileItems(webDavConfig)
                     }.onFailure { err ->
                         if (err is CancellationException) throw err
                         RedactedLog.w(TAG, "Delete WebDAV backup failed", err)
@@ -213,7 +232,7 @@ fun WebDavTab(
                 scope.launch {
                     restoringItemId = item.displayName
                     runCatching {
-                        vm.restore(item = item)
+                        vm.restoreWebDav(webDavConfig, item = item)
                         toaster.show(
                             context.getString(R.string.backup_page_restore_success),
                             type = ToastType.Success

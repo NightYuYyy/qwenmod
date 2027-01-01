@@ -5,6 +5,8 @@ import me.rerere.rikkahub.data.ai.prompts.DEFAULT_ASSISTANT_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.LEGACY_DEFAULT_SUGGESTION_PROMPT
 import me.rerere.rikkahub.data.model.Avatar
+import me.rerere.rikkahub.data.sync.s3.S3Config
+import me.rerere.search.SearchServiceOptions
 
 /** 读盘后和每次修改后都要过一遍，保证内存里的设置始终是规整的。 */
 internal fun Settings.normalized(): Settings =
@@ -16,7 +18,53 @@ internal fun Settings.normalized(): Settings =
     })
         .withBuiltInDefaults()
         .withoutInvalidReferences()
+        .withoutRemovedSearchServices()
+        .withBackupProfiles()
         .withValuesInRange()
+
+// 旧版只有一套 WebDAV/S3 配置，这里把旧字段补成第一套；同时保证多套配置都有稳定 ID、名称和选中项
+internal fun Settings.withBackupProfiles(): Settings {
+    val webDavConfigs = webDavConfigs
+        .ifEmpty { listOf(webDavConfig) }
+        .mapIndexed { index, config ->
+            config.copy(
+                id = config.id.ifBlank {
+                    if (index == 0) WebDavConfig.LEGACY_ID else "${WebDavConfig.LEGACY_ID}-${index + 1}"
+                },
+                name = config.name.ifBlank { WebDavConfig.defaultName(index + 1) },
+                // 旧版默认路径迁移到新默认；用户自定义过的路径保持原样
+                path = if (config.path == WebDavConfig.LEGACY_DEFAULT_PATH) {
+                    WebDavConfig.DEFAULT_PATH
+                } else {
+                    config.path
+                },
+            )
+        }
+        .distinctBy { it.id }
+    val s3Configs = s3Configs
+        .ifEmpty { listOf(s3Config) }
+        .mapIndexed { index, config ->
+            config.copy(
+                id = config.id.ifBlank {
+                    if (index == 0) S3Config.LEGACY_ID else "${S3Config.LEGACY_ID}-${index + 1}"
+                },
+                name = config.name.ifBlank { S3Config.defaultName(index + 1) },
+            )
+        }
+        .distinctBy { it.id }
+    return copy(
+        webDavConfig = webDavConfigs.firstOrNull() ?: WebDavConfig(),
+        s3Config = s3Configs.firstOrNull() ?: S3Config(),
+        webDavConfigs = webDavConfigs,
+        s3Configs = s3Configs,
+        selectedWebDavConfigId = selectedWebDavConfigId
+            .takeIf { id -> webDavConfigs.any { it.id == id } }
+            ?: webDavConfigs.firstOrNull()?.id.orEmpty(),
+        selectedS3ConfigId = selectedS3ConfigId
+            .takeIf { id -> s3Configs.any { it.id == id } }
+            ?: s3Configs.firstOrNull()?.id.orEmpty(),
+    )
+}
 
 // 补齐缺失的内置提供商/助手/TTS，内置提供商的描述信息始终以代码里的为准
 internal fun Settings.withBuiltInDefaults(): Settings {
@@ -130,6 +178,23 @@ internal fun Settings.withoutInvalidReferences(): Settings {
         modeInjections = settings.modeInjections.distinctBy { it.id },
         lorebooks = settings.lorebooks.distinctBy { it.id },
         quickMessages = settings.quickMessages.distinctBy { it.id },
+    )
+}
+
+// 清理已下线的上游 RikkaHub 搜索服务配置，并尽量保持当前选中的仍是同一项
+private fun Settings.withoutRemovedSearchServices(): Settings {
+    val hasRemoved = searchServices.any { it is SearchServiceOptions.RikkaHubOptions }
+    if (!hasRemoved) return this
+
+    val selectedId = searchServices.getOrNull(searchServiceSelected)?.id
+    val remaining = searchServices.filterNot { it is SearchServiceOptions.RikkaHubOptions }
+    val services = remaining.ifEmpty { listOf(SearchServiceOptions.DEFAULT) }
+    val selected = services.indexOfFirst { it.id == selectedId }
+        .takeIf { it >= 0 }
+        ?: searchServiceSelected.coerceIn(0, services.lastIndex)
+    return copy(
+        searchServices = services,
+        searchServiceSelected = selected,
     )
 }
 

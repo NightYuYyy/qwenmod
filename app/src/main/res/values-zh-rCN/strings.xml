@@ -71,4 +71,9 @@
   <string name="assistant_overlay_attachment_failed">无法添加所选附件</string>
   <string name="assistant_overlay_attachment_unsupported">不支持的文件类型</string>
   <string name="assistant_overlay_photo_attached">照片</string>
+  <string name="chat_page_interrupted_continue">回复已中断 · 续写草稿</string>
+  <string name="chat_page_continue_prompt">从上一条回复中断处继续，不要重复内容。</string>
+  <string name="chat_page_continue_confirm_title">要将续写提示词添加到草稿吗？</string>
+  <string name="chat_page_continue_confirm">添加到草稿</string>
+  <string name="chat_page_continue_already_in_draft">续写提示词已在草稿中</string>
 </resources>

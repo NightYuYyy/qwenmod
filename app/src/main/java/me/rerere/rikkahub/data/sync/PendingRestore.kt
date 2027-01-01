@@ -10,6 +10,16 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.UUID
 
 /**
+ * SharedPreferences that travel with the app settings. Only these whitelisted XML files can be restored.
+ */
+internal object SharedPreferencesBackup {
+    const val DIRECTORY = "shared_prefs"
+    const val ENTRY_PREFIX = "$DIRECTORY/"
+    val NAMES = listOf("rikkahub.preferences", "wake_prefs", "skill_store")
+    val ENTRIES = NAMES.map { "$it.xml" }
+}
+
+/**
  * Staged restores live outside cache and are installed before any database/settings consumers start.
  * The journal and atomic moves allow an interrupted installation to resume on the next launch.
  */
@@ -17,6 +27,7 @@ internal class PendingRestore(
     private val root: File,
     private val databaseFile: File,
     private val filesDir: File,
+    private val sharedPrefsDir: File = File(filesDir.parentFile, SharedPreferencesBackup.DIRECTORY),
 ) {
     private val pending get() = File(root, "pending")
 
@@ -54,6 +65,13 @@ internal class PendingRestore(
         try {
             entries.forEach { entry ->
                 val target = targetFile(entry.path)
+                if (entry.isDirectory) {
+                    if (entry.install && !target.isDirectory) {
+                        check(!entry.hadOriginal) { "Restore target is not a directory: ${entry.path}" }
+                        check(target.mkdirs()) { "Cannot create restore directory: ${entry.path}" }
+                    }
+                    return@forEach
+                }
                 val original = File(pending, "originals/${entry.path}")
                 val source = File(pending, "payload/${entry.path}")
                 if (entry.install && !source.exists()) {
@@ -88,13 +106,23 @@ internal class PendingRestore(
 
     private fun buildEntries(): List<RestoreEntry> {
         val payload = File(pending, "payload")
-        val paths = payload.walkTopDown().filter { it.isFile }.map {
-            it.relativeTo(payload).invariantSeparatorsPath
-        }.toList().sorted()
-        val entries = paths.map { path ->
-            RestoreEntry(path, install = true, hadOriginal = targetFile(path).exists())
-        }.toMutableList()
-        if (paths.contains("database/${databaseFile.name}")) {
+        val entries = payload.walkTopDown()
+            .filter { it != payload }
+            .mapNotNull { node ->
+                val isFile = node.isFile
+                val isEmptyDirectory = node.isDirectory && node.listFiles().isNullOrEmpty()
+                if (!isFile && !isEmptyDirectory) return@mapNotNull null
+                val path = node.relativeTo(payload).invariantSeparatorsPath
+                RestoreEntry(
+                    path = path,
+                    install = true,
+                    hadOriginal = targetFile(path).exists(),
+                    isDirectory = isEmptyDirectory,
+                )
+            }
+            .sortedBy { it.path }
+            .toMutableList()
+        if (entries.any { !it.isDirectory && it.path == "database/${databaseFile.name}" }) {
             // The new database is standalone. Keep the old DB's sidecars with the old DB only.
             for (suffix in listOf("-wal", "-shm", "-journal")) {
                 val path = "database/${databaseFile.name}$suffix"
@@ -107,6 +135,10 @@ internal class PendingRestore(
     private fun rollback(entries: List<RestoreEntry>) {
         entries.asReversed().forEach { entry ->
             val target = targetFile(entry.path)
+            if (entry.isDirectory) {
+                if (entry.install && !entry.hadOriginal) target.delete()
+                return@forEach
+            }
             val original = File(pending, "originals/${entry.path}")
             val source = File(pending, "payload/${entry.path}")
             if (entry.install && !source.exists() && target.exists()) move(target, source)
@@ -127,12 +159,24 @@ internal class PendingRestore(
                 File(databaseFile.parentFile, name)
             }
             path.startsWith("files/") -> resolveInside(filesDir, path.removePrefix("files/"))
+            path.startsWith(SharedPreferencesBackup.ENTRY_PREFIX) -> {
+                val name = path.removePrefix(SharedPreferencesBackup.ENTRY_PREFIX)
+                require(name in SharedPreferencesBackup.ENTRIES) {
+                    "Invalid restore shared preferences path: $path"
+                }
+                resolveInside(sharedPrefsDir, name)
+            }
             else -> error("Invalid restore path: $path")
         }
     }
 
     @Serializable
-    private data class RestoreEntry(val path: String, val install: Boolean, val hadOriginal: Boolean)
+    private data class RestoreEntry(
+        val path: String,
+        val install: Boolean,
+        val hadOriginal: Boolean,
+        val isDirectory: Boolean = false,
+    )
 
     companion object {
         fun resolveInside(root: File, relativePath: String): File {

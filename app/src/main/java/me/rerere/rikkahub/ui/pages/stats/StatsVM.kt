@@ -1,7 +1,9 @@
 package me.rerere.rikkahub.ui.pages.stats
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +49,10 @@ data class UsagePoint(
     val promptTokens: Long,
     val completionTokens: Long,
     val cachedTokens: Long,
+    val costMicros: Long = 0,
+    val unpricedCount: Long = 0,
+    val costCurrency: String? = null,
+    val currencyCount: Long = 0,
 ) {
     val totalTokens get() = promptTokens + completionTokens
 }
@@ -55,6 +61,10 @@ data class ModelUsageItem(
     // 模型已被删除且没有名称快照时为空
     val name: String?,
     val totalTokens: Long,
+    val costMicros: Long = 0,
+    val unpricedCount: Long = 0,
+    val costCurrency: String? = null,
+    val currencyCount: Long = 0,
 )
 
 data class UsageStats(
@@ -131,33 +141,44 @@ class StatsVM(
     private fun loadUsage(range: UsageRange) {
         usageJob?.cancel()
         usageJob = viewModelScope.launch {
-            val today = LocalDate.now()
-            val zone = ZoneId.systemDefault()
-            val startDate = range.days?.let { today.minusDays(it - 1L) }
-            val since = startDate?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: 0L
-            // 用量流水包含标题、翻译等不落到消息里的请求，删掉的会话也还算在内
-            val totals = usageRecordDAO.getTotals(since)
-            val byMonth = range.days == null
-            val buckets = usageRecordDAO.getTotalsByBucket(if (byMonth) "%Y-%m" else "%Y-%m-%d", since)
-            val points = if (byMonth) monthlyPoints(buckets, today) else dailyPoints(buckets, startDate!!, today)
-            val settings = settingsStore.awaitLoaded()
-            val models = usageRecordDAO.getTotalsByModel(since).map { usage ->
-                val model = usage.modelId
-                    ?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-                    ?.let { settings.findModelById(it) }
-                ModelUsageItem(
-                    name = model?.displayName?.ifBlank { null } ?: model?.modelId ?: usage.modelName,
-                    totalTokens = usage.promptTokens + usage.completionTokens,
+            try {
+                val today = LocalDate.now()
+                val zone = ZoneId.systemDefault()
+                val startDate = range.days?.let { today.minusDays(it - 1L) }
+                val since = startDate?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: 0L
+                // 用量流水包含标题、翻译等不落到消息里的请求，删掉的会话也还算在内
+                val totals = usageRecordDAO.getTotals(since)
+                val byMonth = range.days == null
+                val buckets = usageRecordDAO.getTotalsByBucket(if (byMonth) "%Y-%m" else "%Y-%m-%d", since)
+                val points = if (byMonth) monthlyPoints(buckets, today) else dailyPoints(buckets, startDate!!, today)
+                val settings = settingsStore.awaitLoaded()
+                val models = usageRecordDAO.getTotalsByModel(since).map { usage ->
+                    val model = usage.modelId
+                        ?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+                        ?.let { settings.findModelById(it) }
+                    ModelUsageItem(
+                        name = model?.displayName?.ifBlank { null } ?: model?.modelId ?: usage.modelName,
+                        totalTokens = usage.promptTokens + usage.completionTokens,
+                        costMicros = usage.costMicros,
+                        unpricedCount = usage.unpricedCount,
+                        costCurrency = usage.costCurrency,
+                        currencyCount = usage.currencyCount,
+                    )
+                }
+                _usage.value = UsageStats(
+                    range = range,
+                    totals = totals,
+                    points = points,
+                    byMonth = byMonth,
+                    models = models,
+                    sources = usageRecordDAO.getTotalsBySource(since),
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 极端计费数据（比如 SQLite 整数求和溢出）不应让统计页崩溃；保留已有数据即可
+                Log.w("StatsVM", "Failed to load usage stats", e)
             }
-            _usage.value = UsageStats(
-                range = range,
-                totals = totals,
-                points = points,
-                byMonth = byMonth,
-                models = models,
-                sources = usageRecordDAO.getTotalsBySource(since),
-            )
         }
     }
 
@@ -188,5 +209,9 @@ class StatsVM(
         promptTokens = this?.promptTokens ?: 0,
         completionTokens = this?.completionTokens ?: 0,
         cachedTokens = this?.cachedTokens ?: 0,
+        costMicros = this?.costMicros ?: 0,
+        unpricedCount = this?.unpricedCount ?: 0,
+        costCurrency = this?.costCurrency,
+        currencyCount = this?.currencyCount ?: 0,
     )
 }

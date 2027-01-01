@@ -8,6 +8,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.toMessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,6 +47,20 @@ class ReplyTargetTest {
     }
 
     @Test
+    fun `regenerated branches have separate stable usage ids on the same node`() {
+        val conversation = conversationOf(user, stopped)
+        val nodeId = conversation.messageNodes.last().id
+        val first = replyTargetOf(conversation, regenerateNodeId = nodeId)
+        val second = replyTargetOf(conversation, regenerateNodeId = nodeId)
+
+        assertEquals(first.nodeId, second.nodeId)
+        assertNotEquals(stopped.id, first.replyMessageId)
+        val id = first.replyMessageId
+        assertNotEquals(id, second.replyMessageId)
+        assertEquals(id, first.replyMessageId)
+    }
+
+    @Test
     fun `regenerating with only assistant messages before it is refused instead of sending nothing`() {
         val greeting = UIMessage.assistant("hello, I am your assistant")
         val conversation = conversationOf(greeting, stopped)
@@ -74,6 +89,7 @@ class ReplyTargetTest {
 
         assertEquals(conversation.messageNodes[1].id, target.nodeId)
         assertEquals(stopped.id, target.continuedMessageId)
+        assertEquals(stopped.id, target.replyMessageId)
         assertEquals(listOf(user, stopped), target.history)
     }
 

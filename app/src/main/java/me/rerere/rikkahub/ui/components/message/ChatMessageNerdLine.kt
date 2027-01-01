@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.collect
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessage
@@ -51,6 +53,9 @@ import me.rerere.hugeicons.stroke.Repeat
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.db.dao.UsageCostRow
+import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
+import me.rerere.rikkahub.data.db.dao.UsageTotals
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupScope
 import me.rerere.rikkahub.ui.context.LocalSettings
@@ -58,6 +63,7 @@ import me.rerere.rikkahub.utils.formatNumber
 import me.rerere.rikkahub.utils.toFixed
 import java.text.NumberFormat
 import java.time.Duration
+import org.koin.compose.koinInject
 
 /**
  * 显示消息的技术统计信息（如 token 使用量），点击查看详情
@@ -73,6 +79,17 @@ fun ChatMessageNerdLine(
     val settings = LocalSettings.current
     val usage = message.usage
     if (!settings.displaySetting.showTokenUsage || usage == null) return
+    val usageDao = koinInject<UsageRecordDAO>()
+    val persistedUsage by produceState<UsageTotals?>(null, message.id) {
+        runCatching {
+            usageDao.observeMessageUsage(message.id.toString()).collect { value = it }
+        }
+    }
+    val costRows by produceState<List<UsageCostRow>>(emptyList(), message.id) {
+        runCatching {
+            usageDao.observeMessageCostRows(message.id.toString()).collect { value = it }
+        }
+    }
 
     val stats = remember(message) { message.nerdStats(usage) }
     // 消息里的模型快照不带上下文窗口，只能从设置里按 ID 找；模型被删了就不显示窗口大小
@@ -113,6 +130,35 @@ fun ChatMessageNerdLine(
                         }
                     }
                 )
+                if ((persistedUsage?.requestCount ?: 0L) > 0L) {
+                    StatsItem(
+                        icon = { StatsIcon(HugeIcons.Zap, stringResource(R.string.chat_message_usage_cost)) },
+                        content = {
+                            val usage = persistedUsage!!
+                            val unpricedLabel = stringResource(R.string.chat_message_usage_unpriced)
+                            val mixedCurrenciesLabel = stringResource(R.string.chat_message_usage_mixed_currency)
+                            val pricedCount = usage.requestCount - usage.unpricedCount
+                            val priced = pricedCount.takeIf { it > 0L }?.let {
+                                if (usage.currencyCount > 1L) {
+                                    mixedCurrenciesLabel
+                                } else {
+                                    "${currencyPrefix(usage.costCurrency)}${formatCost(usage.costMicros)}"
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    priced == null -> unpricedLabel
+                                    usage.unpricedCount > 0L -> stringResource(
+                                        R.string.chat_message_usage_cost_with_unpriced,
+                                        priced,
+                                        unpricedLabel,
+                                    )
+                                    else -> priced
+                                }
+                            )
+                        },
+                    )
+                }
             }
         }
     }
@@ -121,6 +167,7 @@ fun ChatMessageNerdLine(
         UsageSheet(
             stats = stats,
             contextLength = contextLength,
+            costRows = costRows,
             onDismiss = { showDetails = false },
         )
     }
@@ -131,8 +178,12 @@ fun ChatMessageNerdLine(
 private fun UsageSheet(
     stats: NerdStats,
     contextLength: Int?,
+    costRows: List<UsageCostRow>,
     onDismiss: () -> Unit,
 ) {
+    val unpricedLabel = stringResource(R.string.chat_message_usage_unpriced)
+    val mixedCurrenciesLabel = stringResource(R.string.chat_message_usage_mixed_currency)
+    val costWithUnpricedFormat = stringResource(R.string.chat_message_usage_cost_with_unpriced)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -161,6 +212,32 @@ private fun UsageSheet(
                 if (stats.tps != null) usageItem(R.string.chat_message_usage_speed, "${stats.tps.toFixed(1)} tok/s")
                 if (stats.durationMillis != null) {
                     usageItem(R.string.chat_message_usage_duration, "${(stats.durationMillis / 1000f).toFixed(1)}s")
+                }
+                if (costRows.isNotEmpty()) {
+                    val normalInput = costRows.sumOf { row ->
+                        val prompt = row.promptTokens.coerceAtLeast(0)
+                        prompt - row.cachedTokens.coerceIn(0, prompt)
+                    }
+                    val cachedInput = costRows.sumOf { row ->
+                        row.cachedTokens.coerceIn(0, row.promptTokens.coerceAtLeast(0))
+                    }
+                    val output = costRows.sumOf { it.completionTokens.coerceAtLeast(0) }
+                    usageItem(R.string.chat_message_usage_normal_input, normalInput.exact())
+                    usageItem(R.string.chat_message_usage_cached_input, cachedInput.exact())
+                    usageItem(R.string.chat_message_usage_output, output.exact())
+                    usageItem(
+                        R.string.chat_message_usage_cost,
+                        formatRowsCost(
+                            rows = costRows,
+                            unpriced = unpricedLabel,
+                            mixedCurrencies = mixedCurrenciesLabel,
+                            costWithUnpricedFormat = costWithUnpricedFormat,
+                        ),
+                    )
+                    usageItem(R.string.chat_message_usage_input_price, formatRowsPrice(costRows.mapNotNull { it.inputPriceMicros }))
+                    usageItem(R.string.chat_message_usage_cached_price, formatRowsPrice(costRows.mapNotNull { it.cachedPriceMicros }))
+                    usageItem(R.string.chat_message_usage_output_price, formatRowsPrice(costRows.mapNotNull { it.outputPriceMicros }))
+                    usageItem(R.string.chat_message_usage_multiplier, formatRowsMultiplier(costRows.mapNotNull { it.multiplierMicros }))
                 }
             }
         }
@@ -338,3 +415,42 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
 }
 
 private fun Int.exact(): String = NumberFormat.getIntegerInstance().format(this)
+private fun Long.exact(): String = NumberFormat.getIntegerInstance().format(this)
+
+private fun formatCost(micros: Long): String = "%.6f".format(micros / 1_000_000.0)
+
+private fun currencyPrefix(currency: String?): String = when (currency) {
+    "CNY" -> "¥"
+    "USD" -> "$"
+    else -> ""
+}
+
+private fun formatRowsCost(
+    rows: List<UsageCostRow>,
+    unpriced: String,
+    mixedCurrencies: String,
+    costWithUnpricedFormat: String,
+): String {
+    val pricedRows = rows.filter { it.costMicros != null }
+    if (pricedRows.isEmpty()) return unpriced
+    val currencies = pricedRows.mapNotNull { it.costCurrency }.distinct()
+    val pricedText = if (currencies.size > 1) {
+        mixedCurrencies
+    } else {
+        var total = 0L
+        for (row in pricedRows) {
+            val cost = row.costMicros ?: continue
+            total = if (cost > Long.MAX_VALUE - total) Long.MAX_VALUE else total + cost
+        }
+        currencyPrefix(currencies.singleOrNull()) + formatCost(total)
+    }
+    return if (pricedRows.size < rows.size) {
+        costWithUnpricedFormat.format(pricedText, unpriced)
+    } else {
+        pricedText
+    }
+}
+
+private fun formatRowsPrice(values: List<Long>): String = values.distinct().joinToString(", ") { formatCost(it) }
+
+private fun formatRowsMultiplier(values: List<Long>): String = values.distinct().joinToString(", ") { "%.3fx".format(it / 1_000_000.0) }

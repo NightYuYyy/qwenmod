@@ -321,6 +321,8 @@ private fun ChatPageContent(
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingContinuation by remember { mutableStateOf<String?>(null) }
+    val continuationAlreadyInDraft = stringResource(R.string.chat_page_continue_already_in_draft)
     // 创建分支要先复制附件，完成之前再点不再建第二个；失败或取消后任务结束，可以再点。
     // 界面不显示它，不需要触发重组
     val forkTask = remember { object { var job: Job? = null } }
@@ -524,6 +526,32 @@ virtualScreenActive = virtualScreenActive,
                     inputState.exitEditing()
                     inputState.setMessageText(suggestion)
                 },
+                onContinueDraft = if (inputState.isEditing()) null else { prompt ->
+                    when (continuationDraftDecision(
+                        text = inputState.textContent.text.toString(),
+                        hasOtherParts = inputState.messageContent.isNotEmpty(),
+                        prompt = prompt,
+                    )) {
+                        ContinuationDraftDecision.FILL -> {
+                            // MOD: 草稿为空时点续写直接填入并发送，无需再点一次发送按钮
+                            if (currentChatModel == null) {
+                                toaster.show("请先选择模型", type = ToastType.Error)
+                                inputState.appendText(prompt)
+                            } else if (inputState.isImporting()) {
+                                // 附件还在导入时先填入草稿，避免发送时缺附件
+                                inputState.appendText(prompt)
+                            } else {
+                                inputState.appendText(prompt)
+                                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                                vm.handleMessageSend(inputState.getContents())
+                                inputState.clearInput()
+                            }
+                        }
+                        ContinuationDraftDecision.ALREADY_PRESENT ->
+                            toaster.show(continuationAlreadyInDraft, type = ToastType.Info)
+                        ContinuationDraftDecision.CONFIRM_APPEND -> pendingContinuation = prompt
+                    }
+                },
                 onTranslate = { message, locale ->
                     vm.translateMessage(message, locale)
                 },
@@ -567,6 +595,21 @@ virtualScreenActive = virtualScreenActive,
             onDismiss = { showDeleteConfirm = false },
             text = { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) },
         )
+
+        pendingContinuation?.let { prompt ->
+            RikkaConfirmDialog(
+                show = true,
+                title = stringResource(R.string.chat_page_continue_confirm_title),
+                confirmText = stringResource(R.string.chat_page_continue_confirm),
+                dismissText = stringResource(R.string.cancel),
+                onConfirm = {
+                    inputState.appendText(prompt)
+                    pendingContinuation = null
+                },
+                onDismiss = { pendingContinuation = null },
+                text = { Text(prompt) },
+            )
+        }
 
         if (showFilesSheet) {
             ChatFilesPickerSheet(

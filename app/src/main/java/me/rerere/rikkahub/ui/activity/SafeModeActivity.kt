@@ -75,8 +75,6 @@ import me.rerere.rikkahub.utils.deleteExportTarget
 import me.rerere.rikkahub.utils.exportViaTempFile
 import me.rerere.rikkahub.utils.openOutputStreamForOverwrite
 import org.koin.android.ext.android.inject
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 import kotlin.uuid.Uuid
 
 private const val TAG = "SafeModeActivity"
@@ -133,7 +131,13 @@ class SafeModeActivity : ComponentActivity() {
                             exportViaTempFile(
                                 newTempFile = backupManager::newArchiveFile,
                                 fillTempFile = { archive ->
-                                    backupManager.createBackup(archive, includeDatabase = true, includeFiles = true)
+                                    backupManager.createBackup(
+                                        archive,
+                                        includeDatabase = true,
+                                        includeSettings = true,
+                                        includeFiles = true,
+                                        includeWorkspace = true,
+                                    )
                                 },
                                 openTarget = { contentResolver.openOutputStreamForOverwrite(uri) },
                                 deleteTarget = { contentResolver.deleteExportTarget(uri) },
@@ -169,7 +173,13 @@ class SafeModeActivity : ComponentActivity() {
                                 openSource = { contentResolver.openInputStream(uri) },
                                 ioDispatcher = Dispatchers.IO,
                             ) { archive ->
-                                backupManager.stageRestore(archive, includeDatabase = true, includeFiles = true)
+                                backupManager.stageRestore(
+                                    archive,
+                                    includeDatabase = true,
+                                    includeSettings = true,
+                                    includeFiles = true,
+                                    includeWorkspace = true,
+                                )
                             }
                             restoreStaged = true
                         } catch (e: CancellationException) {
@@ -243,9 +253,14 @@ class SafeModeActivity : ComponentActivity() {
 
                         OutlinedButton(
                             onClick = {
-                                val timestamp = LocalDateTime.now()
-                                    .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-                                exportLauncher.launch("rikkahub_backup_$timestamp.zip")
+                            exportLauncher.launch(
+                                BackupManager.backupFileName(
+                                    includeDatabase = true,
+                                    includeSettings = true,
+                                    includeFiles = true,
+                                    includeWorkspace = true,
+                                )
+                            )
                             },
                             enabled = !busy && settingsLoaded,
                             modifier = Modifier.fillMaxWidth()

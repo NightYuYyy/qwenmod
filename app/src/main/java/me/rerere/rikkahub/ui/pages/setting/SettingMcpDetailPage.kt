@@ -50,14 +50,18 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -125,30 +129,60 @@ fun SettingMcpDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
     val mcpStatus by mcpManager.getStatus(config).collectAsStateWithLifecycle(McpStatus.Idle)
     // 草稿放在页面这一层，切到工具页再切回来不会丢掉没保存的修改
     var draft by remember { mutableStateOf(config) }
+    var draftDirty by remember { mutableStateOf(false) }
 
-    val onSave = {
-        // 只合并基础设置里能改的字段，工具列表和 OAuth 状态以后台同步写回的为准
-        vm.updateSettings { latest ->
-            latest.copy(
-                mcpServers = latest.mcpServers.map { server ->
-                    if (server.id == id) {
-                        draft.clone(
-                            commonOptions = server.commonOptions.copy(
-                                enable = draft.commonOptions.enable,
-                                name = draft.commonOptions.name,
-                                headers = draft.commonOptions.headers,
+    // 只合并基础设置里能改的字段，工具列表和 OAuth 状态以后台同步写回的为准
+    val persistDraft: (McpServerConfig, Boolean) -> Boolean = { target, showToast ->
+        if (target.commonOptions.name.isBlank() || !isValidMcpName(target.commonOptions.name)) {
+            false
+        } else {
+            vm.updateSettings { latest ->
+                latest.copy(
+                    mcpServers = latest.mcpServers.map { server ->
+                        if (server.id == id) {
+                            target.clone(
+                                commonOptions = server.commonOptions.copy(
+                                    enable = target.commonOptions.enable,
+                                    name = target.commonOptions.name,
+                                    headers = target.commonOptions.headers,
+                                )
                             )
-                        )
-                    } else {
-                        server
+                        } else {
+                            server
+                        }
                     }
-                }
-            )
+                )
+            }
+            draftDirty = false
+            if (showToast) {
+                toaster.show(
+                    context.getString(R.string.setting_provider_page_save_success),
+                    type = ToastType.Success
+                )
+            }
+            true
         }
-        toaster.show(
-            context.getString(R.string.setting_provider_page_save_success),
-            type = ToastType.Success
-        )
+    }
+    val onSave: () -> Unit = {
+        persistDraft(draft, true)
+    }
+    val onCommit: (McpServerConfig) -> Unit = { updated ->
+        persistDraft(updated, false)
+    }
+    val latestDraft by rememberUpdatedState(draft)
+    val latestDirty by rememberUpdatedState(draftDirty)
+    // 失去焦点、切页或离开页面时自动保存，避免未保存草稿与已保存配置不一致
+    LaunchedEffect(pager.currentPage) {
+        if (pager.currentPage != 0 && latestDirty) {
+            persistDraft(latestDraft, false)
+        }
+    }
+    DisposableEffect(id) {
+        onDispose {
+            if (latestDirty) {
+                persistDraft(latestDraft, false)
+            }
+        }
     }
     val onDelete = {
         vm.updateSettings { latest ->
@@ -171,7 +205,7 @@ fun SettingMcpDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                 colors = CustomColors.topBarColors,
                 title = {
                     Text(
-                        text = config.commonOptions.name.ifBlank { "MCP" },
+                        text = draft.commonOptions.name.ifBlank { "MCP" },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -181,7 +215,10 @@ fun SettingMcpDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                         mcpStatus is McpStatus.Reconnecting ||
                         mcpStatus == McpStatus.Authorizing
                     IconButton(
-                        onClick = { scope.launch { mcpManager.forceRefresh(config.id) } },
+                        onClick = {
+                            if (draftDirty) persistDraft(draft, false)
+                            scope.launch { mcpManager.forceRefresh(config.id) }
+                        },
                         enabled = !refreshing,
                     ) {
                         if (refreshing) {
@@ -223,7 +260,11 @@ fun SettingMcpDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
                     McpDetailTab.BASIC -> {
                         McpBasicSettingsTab(
                             draft = draft,
-                            onEdit = { draft = it },
+                            onEdit = {
+                                draft = it
+                                draftDirty = true
+                            },
+                            onCommit = onCommit,
                             onSave = onSave,
                             onDelete = onDelete,
                         )
@@ -231,7 +272,7 @@ fun SettingMcpDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
 
                     McpDetailTab.TOOLS -> {
                         McpToolsConfigure(
-                            config = config,
+                            config = draft,
                             onToolChange = onToolChange,
                         )
                     }
@@ -245,6 +286,7 @@ fun SettingMcpDetailPage(id: Uuid, vm: SettingVM = koinViewModel()) {
 private fun McpBasicSettingsTab(
     draft: McpServerConfig,
     onEdit: (McpServerConfig) -> Unit,
+    onCommit: (McpServerConfig) -> Unit,
     onSave: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -260,6 +302,7 @@ private fun McpBasicSettingsTab(
         McpCommonOptionsConfigure(
             config = draft,
             update = onEdit,
+            onCommit = onCommit,
             modifier = Modifier.floatingToolbarVerticalNestedScroll(
                 expanded = expanded,
                 onExpand = { expanded = true },
@@ -329,9 +372,23 @@ private fun McpBasicSettingsTab(
 }
 
 @Composable
+private fun Modifier.commitOnFocusLoss(onCommit: () -> Unit): Modifier {
+    var wasFocused by remember { mutableStateOf(false) }
+    return onFocusChanged { state ->
+        if (state.isFocused) {
+            wasFocused = true
+        } else if (wasFocused) {
+            wasFocused = false
+            onCommit()
+        }
+    }
+}
+
+@Composable
 private fun McpCommonOptionsConfigure(
     config: McpServerConfig,
     update: (McpServerConfig) -> Unit,
+    onCommit: (McpServerConfig) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -361,17 +418,17 @@ private fun McpCommonOptionsConfigure(
                 Switch(
                     checked = config.commonOptions.enable,
                     onCheckedChange = { enabled ->
-                        update(
-                            when (config) {
-                                is McpServerConfig.SseTransportServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(enable = enabled)
-                                )
+                        val updated = when (config) {
+                            is McpServerConfig.SseTransportServer -> config.copy(
+                                commonOptions = config.commonOptions.copy(enable = enabled)
+                            )
 
-                                is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(enable = enabled)
-                                )
-                            }
-                        )
+                            is McpServerConfig.StreamableHTTPServer -> config.copy(
+                                commonOptions = config.commonOptions.copy(enable = enabled)
+                            )
+                        }
+                        update(updated)
+                        onCommit(updated)
                     }
                 )
             }
@@ -405,7 +462,9 @@ private fun McpCommonOptionsConfigure(
                     )
                 },
                 label = { Text(stringResource(R.string.setting_mcp_page_name)) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .commitOnFocusLoss { onCommit(config) },
                 placeholder = { Text(stringResource(R.string.setting_mcp_page_name_placeholder)) },
                 isError = nameInvalid,
                 supportingText = if (nameInvalid) {
@@ -464,6 +523,7 @@ private fun McpCommonOptionsConfigure(
                                     else -> config
                                 }
                                 update(newConfig)
+                                onCommit(newConfig)
                             }
                         },
                         selected = index == currentTypeIndex
@@ -504,7 +564,9 @@ private fun McpCommonOptionsConfigure(
                     )
                 },
                 label = { Text(stringResource(R.string.setting_mcp_page_url_label)) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .commitOnFocusLoss { onCommit(config) },
                 placeholder = {
                     Text(
                         when (config) {
@@ -561,7 +623,9 @@ private fun McpCommonOptionsConfigure(
                                     )
                                 },
                                 label = { Text(stringResource(R.string.setting_mcp_page_header_name)) },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .commitOnFocusLoss { onCommit(config) },
                                 placeholder = { Text(stringResource(R.string.setting_mcp_page_header_name_placeholder)) }
                             )
                             Spacer(Modifier.height(8.dp))
@@ -585,7 +649,9 @@ private fun McpCommonOptionsConfigure(
                                     )
                                 },
                                 label = { Text(stringResource(R.string.setting_mcp_page_header_value)) },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .commitOnFocusLoss { onCommit(config) },
                                 visualTransformation = if (headerValueVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailingIcon = {
                                     IconButton(onClick = { headerValueVisible = !headerValueVisible }) {
@@ -601,17 +667,17 @@ private fun McpCommonOptionsConfigure(
                         IconButton(onClick = {
                             val updatedHeaders = config.commonOptions.headers.toMutableList()
                             updatedHeaders.removeAt(index)
-                            update(
-                                when (config) {
-                                    is McpServerConfig.SseTransportServer -> config.copy(
-                                        commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                    )
+                            val updated = when (config) {
+                                is McpServerConfig.SseTransportServer -> config.copy(
+                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                )
 
-                                    is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                        commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                    )
-                                }
-                            )
+                                is McpServerConfig.StreamableHTTPServer -> config.copy(
+                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                )
+                            }
+                            update(updated)
+                            onCommit(updated)
                         }) {
                             Icon(
                                 HugeIcons.Delete01,
@@ -625,17 +691,17 @@ private fun McpCommonOptionsConfigure(
                     onClick = {
                         val updatedHeaders = config.commonOptions.headers.toMutableList()
                         updatedHeaders.add("" to "")
-                        update(
-                            when (config) {
-                                is McpServerConfig.SseTransportServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                )
+                        val updated = when (config) {
+                            is McpServerConfig.SseTransportServer -> config.copy(
+                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                            )
 
-                                is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                )
-                            }
-                        )
+                            is McpServerConfig.StreamableHTTPServer -> config.copy(
+                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                            )
+                        }
+                        update(updated)
+                        onCommit(updated)
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
