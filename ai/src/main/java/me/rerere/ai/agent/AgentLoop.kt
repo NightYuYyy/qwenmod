@@ -141,6 +141,7 @@ var recoveryAttempts = 0
             val params = step.params.copy(tools = stepTools)
             // 只带着追加内容创建的消息还没有模型 id
             val base = current?.let { it.copy(modelId = it.modelId ?: params.model.id) } ?: UIMessage(
+                id = request.messageId ?: kotlin.uuid.Uuid.random(),
                 role = MessageRole.ASSISTANT,
                 parts = emptyList(),
                 modelId = params.model.id,

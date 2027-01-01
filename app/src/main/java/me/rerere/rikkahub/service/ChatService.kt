@@ -1519,6 +1519,7 @@ class ChatService(
                     val (request, hooks) = requestFactory.createAgent(
                         turn = turn,
                         messages = target.history,
+                        messageId = target.continuedMessageId ?: target.nodeId,
                         processingStatus = session.processingStatus,
                         takePendingParts = { session.inbox.takeSteers() + session.inbox.takeNotices() },
                         // MOD r18: StateFlow 状态等待，订阅前到达的插话也不会丢

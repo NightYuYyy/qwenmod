@@ -10,6 +10,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import kotlin.uuid.Uuid
 
 /**
  * 一次 agent 运行的输入。
@@ -21,6 +22,8 @@ data class AgentRequest(
     val provider: Provider<ProviderSetting>,
     val providerSetting: ProviderSetting,
     val messages: List<UIMessage>,
+    /** Stable ID used to associate all requests in this run with one chat message. */
+    val messageId: Uuid? = null,
     /**
      * 当前能用的工具，声明给模型、审批判断和执行都只看它，运行中途可以增减
      *

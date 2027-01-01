@@ -151,7 +151,14 @@ fun StatsPage(vm: StatsVM = koinViewModel()) {
                             RankingCard(
                                 title = stringResource(R.string.stats_page_by_model),
                                 items = usage.models.map { model ->
-                                    (model.name ?: stringResource(R.string.stats_page_unknown_model)) to model.totalTokens
+                                    RankingItem(
+                                        label = model.name ?: stringResource(R.string.stats_page_unknown_model),
+                                        tokens = model.totalTokens,
+                                        costMicros = model.costMicros,
+                                        unpricedCount = model.unpricedCount,
+                                        costCurrency = model.costCurrency,
+                                        currencyCount = model.currencyCount,
+                                    )
                                 },
                                 modifier = Modifier.padding(horizontal = 8.dp),
                             )
@@ -159,7 +166,16 @@ fun StatsPage(vm: StatsVM = koinViewModel()) {
                         item {
                             RankingCard(
                                 title = stringResource(R.string.stats_page_by_source),
-                                items = usage.sources.map { source -> sourceLabel(source) to source.totalTokens },
+                                items = usage.sources.map { source ->
+                                    RankingItem(
+                                        label = sourceLabel(source),
+                                        tokens = source.totalTokens,
+                                        costMicros = source.costMicros,
+                                        unpricedCount = source.unpricedCount,
+                                        costCurrency = source.costCurrency,
+                                        currencyCount = source.currencyCount,
+                                    )
+                                },
                                 modifier = Modifier.padding(horizontal = 8.dp),
                             )
                         }
@@ -373,6 +389,43 @@ private fun StatsGrid(stats: AppStats, modifier: Modifier = Modifier) {
     }
 }
 
+private fun currencyPrefix(currency: String?): String = when (currency) {
+    "CNY" -> "¥"
+    "USD" -> "$"
+    else -> ""
+}
+
+@Composable
+private fun usageCostLabel(
+    costMicros: Long,
+    costCurrency: String?,
+    currencyCount: Long,
+    unpricedCount: Long,
+): String = formatUsageCost(
+    costMicros,
+    costCurrency,
+    currencyCount,
+    unpricedCount,
+    unpriced = stringResource(R.string.chat_message_usage_unpriced),
+    mixedCurrencies = stringResource(R.string.stats_page_mixed_currency),
+)
+
+internal fun formatUsageCost(
+    costMicros: Long,
+    costCurrency: String?,
+    currencyCount: Long,
+    unpricedCount: Long,
+    unpriced: String,
+    mixedCurrencies: String,
+): String = when {
+    // DAO aggregation intentionally coalesces SUM(cost_micros) to zero. Keep that
+    // zero available for genuinely free priced requests while marking an aggregate
+    // containing only unpriced rows separately via its zero currency count.
+    unpricedCount > 0L && currencyCount == 0L -> unpriced
+    currencyCount > 1L -> mixedCurrencies
+    else -> currencyPrefix(costCurrency) + BigDecimal.valueOf(costMicros, 6).toPlainString()
+}
+
 // 时间范围放在所有用量卡片上方，只有这一处筛选
 @Composable
 private fun UsageHeader(range: UsageRange, onRangeChange: (UsageRange) -> Unit, modifier: Modifier = Modifier) {
@@ -447,6 +500,28 @@ private fun UsageTotalsGrid(usage: UsageStats, modifier: Modifier = Modifier) {
             StatCard(
                 modifier = Modifier.weight(1f),
                 icon = HugeIcons.Zap,
+                label = stringResource(R.string.stats_page_estimated_cost),
+                value = usageCostLabel(
+                    costMicros = totals.costMicros,
+                    costCurrency = totals.costCurrency,
+                    currencyCount = totals.currencyCount,
+                    unpricedCount = totals.unpricedCount,
+                ),
+            )
+            StatCard(
+                modifier = Modifier.weight(1f),
+                icon = HugeIcons.PercentCircle,
+                label = stringResource(R.string.stats_page_unpriced_requests),
+                value = formatTokens(totals.unpricedCount),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            StatCard(
+                modifier = Modifier.weight(1f),
+                icon = HugeIcons.Zap,
                 label = stringResource(R.string.stats_page_cached_tokens),
                 value = formatTokens(totals.cachedTokens),
             )
@@ -498,6 +573,10 @@ private fun UsageTrendCard(usage: UsageStats, modifier: Modifier = Modifier) {
                 promptTokens = selected?.promptTokens ?: usage.totals.promptTokens,
                 cachedTokens = selected?.cachedTokens ?: usage.totals.cachedTokens,
                 completionTokens = selected?.completionTokens ?: usage.totals.completionTokens,
+                costMicros = selected?.costMicros ?: usage.totals.costMicros,
+                costCurrency = selected?.costCurrency ?: usage.totals.costCurrency,
+                currencyCount = selected?.currencyCount ?: usage.totals.currencyCount,
+                unpricedCount = selected?.unpricedCount ?: usage.totals.unpricedCount,
             )
             UsageColumnChart(
                 points = usage.points,
@@ -510,7 +589,16 @@ private fun UsageTrendCard(usage: UsageStats, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun UsageReadout(label: String, promptTokens: Long, cachedTokens: Long, completionTokens: Long) {
+private fun UsageReadout(
+    label: String,
+    promptTokens: Long,
+    cachedTokens: Long,
+    completionTokens: Long,
+    costMicros: Long,
+    costCurrency: String?,
+    currencyCount: Long,
+    unpricedCount: Long,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
@@ -531,6 +619,23 @@ private fun UsageReadout(label: String, promptTokens: Long, cachedTokens: Long, 
                     text = "${stringResource(label)} ${formatTokens(tokens)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = usageCostLabel(
+                    costMicros = costMicros,
+                    costCurrency = costCurrency,
+                    currencyCount = currencyCount,
+                    unpricedCount = unpricedCount,
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (unpricedCount > 0L) {
+                Text(
+                    text = stringResource(R.string.stats_page_unpriced_count, unpricedCount),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
         }
@@ -632,20 +737,39 @@ private fun UsageColumnChart(
 }
 
 /** 单色横向条形排行，条长按第一名缩放，右侧标出用量和占比 */
+private data class RankingItem(
+    val label: String,
+    val tokens: Long,
+    val costMicros: Long = 0,
+    val unpricedCount: Long = 0,
+    val costCurrency: String? = null,
+    val currencyCount: Long = 0,
+)
+
 @Composable
-private fun RankingCard(title: String, items: List<Pair<String, Long>>, modifier: Modifier = Modifier) {
+private fun RankingCard(title: String, items: List<RankingItem>, modifier: Modifier = Modifier) {
     val otherLabel = stringResource(R.string.stats_page_other)
     val rows = remember(items, otherLabel) {
-        val sorted = items.filter { it.second > 0 }.sortedByDescending { it.second }
+        val sorted = items.filter { it.tokens > 0 }.sortedByDescending { it.tokens }
         if (sorted.size <= RANKING_LIMIT) {
             sorted
         } else {
-            sorted.take(RANKING_LIMIT - 1) + (otherLabel to sorted.drop(RANKING_LIMIT - 1).sumOf { it.second })
+            val others = sorted.drop(RANKING_LIMIT - 1)
+            val currencies = others.mapNotNull { it.costCurrency }.distinct()
+            val hasMixedCurrencies = others.any { it.currencyCount > 1L }
+            sorted.take(RANKING_LIMIT - 1) + RankingItem(
+                label = otherLabel,
+                tokens = others.sumOf { it.tokens },
+                costMicros = others.sumOf { it.costMicros },
+                unpricedCount = others.sumOf { it.unpricedCount },
+                costCurrency = currencies.singleOrNull(),
+                currencyCount = if (hasMixedCurrencies) 2L else currencies.size.toLong(),
+            )
         }
     }
     if (rows.isEmpty()) return
-    val total = rows.sumOf { it.second }
-    val max = rows.maxOf { it.second }
+    val total = rows.sumOf { it.tokens }
+    val max = rows.maxOf { it.tokens }
 
     Card(modifier = modifier.fillMaxWidth(), colors = CustomColors.cardColorsOnSurfaceContainer) {
         Column(
@@ -653,12 +777,11 @@ private fun RankingCard(title: String, items: List<Pair<String, Long>>, modifier
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(text = title, style = MaterialTheme.typography.titleMedium)
-            rows.forEach { (label, tokens) ->
+            rows.forEach { item ->
                 RankingRow(
-                    label = label,
-                    tokens = tokens,
-                    fraction = tokens.toFloat() / max,
-                    share = tokens.toFloat() / total,
+                    item = item,
+                    fraction = item.tokens.toFloat() / max,
+                    share = item.tokens.toFloat() / total,
                 )
             }
         }
@@ -666,7 +789,7 @@ private fun RankingCard(title: String, items: List<Pair<String, Long>>, modifier
 }
 
 @Composable
-private fun RankingRow(label: String, tokens: Long, fraction: Float, share: Float) {
+private fun RankingRow(item: RankingItem, fraction: Float, share: Float) {
     val barColor = MaterialTheme.colorScheme.primary
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -674,14 +797,29 @@ private fun RankingRow(label: String, tokens: Long, fraction: Float, share: Floa
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = label,
+                text = item.label,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${formatTokens(tokens)} · ${"%.0f".format(share * 100)}%",
+                text = buildString {
+                    append(formatTokens(item.tokens))
+                    append(" / ")
+                    append(usageCostLabel(
+                        costMicros = item.costMicros,
+                        costCurrency = item.costCurrency,
+                        currencyCount = item.currencyCount,
+                        unpricedCount = item.unpricedCount,
+                    ))
+                    if (item.unpricedCount > 0L) {
+                        append(" / ")
+                        append(stringResource(R.string.stats_page_unpriced_count, item.unpricedCount))
+                    }
+                    append(" / ")
+                    append("%.0f%%".format(share * 100))
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -691,9 +829,9 @@ private fun RankingRow(label: String, tokens: Long, fraction: Float, share: Floa
                 .fillMaxWidth()
                 .height(8.dp)
         ) {
+            // 起点贴着左侧基线保持方角，末端圆角
             val width = (size.width * fraction).coerceAtLeast(size.height)
             val radius = CornerRadius(minOf(4.dp.toPx(), size.height / 2))
-            // 起点贴着左侧基线保持方角，末端圆角
             val path = Path().apply {
                 addRoundRect(
                     RoundRect(

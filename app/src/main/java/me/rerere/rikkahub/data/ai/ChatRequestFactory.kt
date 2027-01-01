@@ -138,6 +138,8 @@ class ChatTurnContext(
     val unavailableToolNames: Set<String>,
     val toolSelection: ToolSelectionResult,
     val routingSnapshot: ConversationRoutingSnapshot,
+    /** Fixed for the whole turn, including retries and compression continuations. */
+    val pricingSnapshot: TokenPricingSnapshot?,
     var selfHealUsed: Boolean = false,
     val isVoiceTurn: Boolean = false,
 ) {
@@ -313,6 +315,10 @@ class ChatRequestFactory(
             unavailableToolNames = creation.unavailableNames,
             toolSelection = creation.selection,
             routingSnapshot = creation.snapshot,
+            pricingSnapshot = usageRecorder.snapshotFor(
+                providerId = route.provider.id.toString(),
+                modelId = model.id.toString(),
+            ),
             isVoiceTurn = route.isVoiceTurn,
         )
     }
@@ -325,6 +331,7 @@ class ChatRequestFactory(
     fun createAgent(
         turn: ChatTurnContext,
         messages: List<UIMessage>,
+        messageId: Uuid?,
         processingStatus: MutableStateFlow<String?>,
         takePendingParts: suspend () -> List<UIMessagePart> = { emptyList() },
         pauseAfterTools: (UIMessage) -> Boolean = { false },
@@ -337,12 +344,15 @@ class ChatRequestFactory(
         val trace = turn.trace
         val provider = usageRecorder.wrap(
             providerManager.getProviderByType(turn.providerSetting),
-            UsageTag(UsageSource.CHAT, turn.assistant.id, turn.conversationId),
+            UsageTag(UsageSource.CHAT, turn.assistant.id, turn.conversationId, messageId),
+            pricingSnapshot = turn.pricingSnapshot,
+            snapshotIsFixed = true,
         )
         val request = AgentRequest(
             provider = if (trace == null) provider else TimedAssistantProvider(provider, trace),
             providerSetting = turn.providerSetting,
             messages = messages,
+            messageId = messageId,
             tools = { turn.tools.withToolLatency(trace) },
             stream = turn.assistant.streamOutput,
             retry = turn.settings.retryPolicy(),
@@ -491,14 +501,17 @@ class ChatRequestFactory(
     ): String {
         val (requestMessages, params) = buildStep(turn, messages)
         // 压缩指令不经过输入转换器，模板转换器会把其中的花括号当成模板语法
+        val provider = usageRecorder.wrap(
+            providerManager.getProviderByType(turn.providerSetting),
+            UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
+            pricingSnapshot = turn.pricingSnapshot,
+            snapshotIsFixed = true,
+        )
         val result = withRetry(
             policy = turn.settings.retryPolicy(),
             onRetry = { Log.w(TAG, "Compression request failed, retrying in ${it.delay}", it.cause) },
         ) {
-            usageRecorder.wrap(
-                providerManager.getProviderByType(turn.providerSetting),
-                UsageTag(UsageSource.COMPRESSION, turn.assistant.id, turn.conversationId),
-            ).generateText(
+            provider.generateText(
                 providerSetting = turn.providerSetting,
                 messages = requestMessages + UIMessage.user(compressPrompt),
                 // 助手的输出上限是给聊天回复定的，结构化摘要写不完会被截断；max_tokens 不属于请求前缀，改了不影响缓存

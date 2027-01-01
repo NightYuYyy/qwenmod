@@ -62,6 +62,8 @@ data class Settings(
     val ocrPrompt: String = DEFAULT_OCR_PROMPT,
     val assistantId: Uuid = DEFAULT_ASSISTANT_ID,
     val providers: List<ProviderSetting> = DEFAULT_PROVIDERS,
+    /** User-entered token prices keyed by provider id and model id. */
+    val tokenPricings: List<TokenPricing> = emptyList(),
     val assistants: List<Assistant> = DEFAULT_ASSISTANTS,
     val assistantTags: List<Tag> = emptyList(),
     val searchServices: List<SearchServiceOptions> = listOf(SearchServiceOptions.DEFAULT),
@@ -96,6 +98,22 @@ data class Settings(
         fun dummy() = Settings(init = true)
     }
 }
+
+@Serializable
+data class TokenPricing(
+    val providerId: String,
+    val modelId: String,
+    /** Input price in micro-currency units per million tokens. */
+    val inputPriceMicrosPerMillion: Long = 0,
+    /** Null uses the input price for cache hits. */
+    val cachedPriceMicrosPerMillion: Long? = null,
+    val outputPriceMicrosPerMillion: Long = 0,
+    val currency: String = "CNY",
+    /** Fixed-point multiplier where 1,000,000 means 1x. */
+    val multiplierMicros: Long = 1_000_000,
+    val note: String = "",
+    val updatedAt: Long = 0,
+)
 
 @Serializable
 data class NetworkSetting(
