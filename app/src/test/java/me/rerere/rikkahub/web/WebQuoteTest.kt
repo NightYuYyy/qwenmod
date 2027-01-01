@@ -42,6 +42,21 @@ class WebQuoteTest {
     }
 
     @Test
+    fun queuedSteerAndFallbackExposeTheSameSnapshotWithoutChangingTheText() {
+        val inbox = ConversationInbox()
+        inbox.enqueueSteer("follow up", quote = quote)
+        val steer = inbox.state.value.toQueueDto().steers.single()
+        assertEquals("follow up", steer.text)
+        assertEquals(quote, steer.quote)
+        assertEquals(1, inbox.promoteSteersToQueue())
+        val queue = inbox.state.value.toQueueDto()
+        assertTrue(queue.steers.isEmpty())
+        val message = queue.messages.single()
+        assertEquals(quote, message.quote)
+        assertEquals(UIMessage.user("follow up").parts, message.parts)
+    }
+
+    @Test
     fun `omitting quote preserves it but removing the last content is rejected`() {
         val conversation = Conversation(
             assistantId = Uuid.random(),

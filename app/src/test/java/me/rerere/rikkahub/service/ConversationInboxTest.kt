@@ -36,6 +36,19 @@ class ConversationInboxTest {
     }
 
     @Test
+    fun cancellingAnEditKeepsTheQuoteAndAnswerFlagUntilWithdrawal() {
+        val quote = MessageQuote(Uuid.random(), quotedText = "saved source")
+        val queue = ConversationInbox()
+        val id = queue.enqueue(emptyList(), answer = false, quote = quote)!!
+        val original = queue.state.value.messages.single()
+        queue.beginEdit(id)
+        assertNull(queue.nextMessage())
+        queue.finishEdit(id, null)
+        assertEquals(original, queue.removeMessage(id))
+        assertNull(queue.nextMessage())
+    }
+
+    @Test
     fun `editing a voice message preserves its reply observer and queue position`() {
         val queue = ConversationInbox()
         val reply = CompletableDeferred<String?>()

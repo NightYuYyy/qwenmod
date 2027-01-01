@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.hooks
 
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -194,6 +195,27 @@ class ChatInputStateTest {
         }
         assertEquals("new input", state.toDraft().text)
         assertEquals(1, warnings)
+    }
+
+    @Test
+    fun cancelledQuoteEditCanBeRetriedWithTheSameSnapshot() = runBlocking {
+        val state = editing(emptyList())
+        state.updateQuote(MessageQuote(Uuid.random(), quotedText = "saved source"))
+        val before = state.toDraft()
+        val cancellation = CancellationException("cancel edit")
+        val failure = runCatching {
+            state.submit(onRejected = { error("unexpected rejection") }) { _, _, _ -> throw cancellation }
+        }.exceptionOrNull()
+        assertEquals(cancellation, failure)
+        assertEquals(before, state.toDraft())
+
+        state.submit(onRejected = { error("unexpected rejection") }) { parts, id, quote ->
+            assertTrue(parts.isEmpty())
+            assertEquals(before.editingMessageId, id)
+            assertEquals(before.quote, quote)
+            true
+        }
+        assertTrue(state.toDraft().isEmpty())
     }
 
     @Test
