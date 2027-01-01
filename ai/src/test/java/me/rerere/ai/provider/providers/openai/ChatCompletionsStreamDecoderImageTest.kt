@@ -18,6 +18,7 @@ class ChatCompletionsStreamDecoderImageTest {
         val decoder = ChatCompletionsStreamDecoder()
         val chunks = mutableListOf<StreamChunk>()
         events.forEach { chunks += decoder.accept(SseEvent(data = it)).chunks }
+        chunks += decoder.accept(SseEvent(data = "[DONE]")).chunks
         chunks += decoder.onClosed()
         return chunks
     }

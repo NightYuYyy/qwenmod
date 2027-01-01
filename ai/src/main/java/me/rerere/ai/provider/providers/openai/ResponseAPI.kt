@@ -197,7 +197,7 @@ class ResponseAPI(
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-response?.code?.let(onHttpFailure)
+                response?.code?.let(onHttpFailure)
                 val exception = parseStreamFailure(t, response)
 
                 RedactedLog.e(TAG, "onFailure: $exception / ${response?.toRedactedLogString()}", t)
@@ -205,8 +205,12 @@ response?.code?.let(onHttpFailure)
             }
 
             override fun onClosed(eventSource: EventSource) {
-                sendChunks(decoder.onClosed())
-                close()
+                try {
+                    sendChunks(decoder.onClosed())
+                    close()
+                } catch (e: Throwable) {
+                    close(e)
+                }
             }
         }
 

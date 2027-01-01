@@ -2376,4 +2376,9 @@
   <string name="assistant_page_local_tools_morning_briefing_feeds_label">Morning Briefing RSS/Atom Feeds</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_desc">One public HTTP/HTTPS feed URL per line (up to 5 feeds)</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_placeholder">https://example.com/feed.xml</string>
+  <string name="chat_page_interrupted_continue">Reply interrupted · Draft continuation</string>
+  <string name="chat_page_continue_prompt">Continue from where the previous reply stopped without repeating it.</string>
+  <string name="chat_page_continue_confirm_title">Append continuation prompt to the draft?</string>
+  <string name="chat_page_continue_confirm">Append to draft</string>
+  <string name="chat_page_continue_already_in_draft">Continuation prompt is already in the draft</string>
 </resources>

@@ -3,9 +3,32 @@ package me.rerere.ai.provider.providers.openai
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.StreamChunk
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.EOFException
 
 class ChatCompletionsStreamDecoderNullTest {
+    @Test
+    fun `bare EOF after content is rejected`() {
+        val decoder = ChatCompletionsStreamDecoder()
+        decoder.accept(
+            SseEvent(data = """{"id":"r1","choices":[{"delta":{"content":"partial"},"finish_reason":null}]}""")
+        )
+
+        assertThrows(EOFException::class.java) { decoder.onClosed() }
+    }
+
+    @Test
+    fun `finish reason allows EOF without DONE`() {
+        val decoder = ChatCompletionsStreamDecoder()
+        decoder.accept(
+            SseEvent(data = """{"id":"r1","choices":[{"delta":{"content":"complete"},"finish_reason":"stop"}]}""")
+        )
+
+        val chunks = decoder.onClosed()
+        assertEquals(1, chunks.count { it is StreamChunk.Finish })
+    }
+
     @Test
     fun `explicit null fields from compatible relays do not break decoding`() {
         val decoder = ChatCompletionsStreamDecoder()

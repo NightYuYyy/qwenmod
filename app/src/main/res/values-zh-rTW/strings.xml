@@ -1979,4 +1979,9 @@
   <string name="assistant_page_local_tools_morning_briefing_feeds_label">晨報 RSS/Atom 訂閱源 URL</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_desc">每行一個公網 HTTP/HTTPS 訂閱位址（最多 5 個，自動去重）</string>
   <string name="assistant_page_local_tools_morning_briefing_feeds_placeholder">https://example.com/feed.xml</string>
+  <string name="chat_page_interrupted_continue">回覆已中斷 · 續寫草稿</string>
+  <string name="chat_page_continue_prompt">從上一則回覆中斷處繼續，不要重複內容。</string>
+  <string name="chat_page_continue_confirm_title">要將續寫提示詞附加到草稿嗎？</string>
+  <string name="chat_page_continue_confirm">附加到草稿</string>
+  <string name="chat_page_continue_already_in_draft">續寫提示詞已在草稿中</string>
 </resources>

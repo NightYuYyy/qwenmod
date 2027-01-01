@@ -24,6 +24,7 @@ import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonArrayOrNull
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
+import java.io.EOFException
 import kotlin.time.Clock
 
 internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
@@ -83,7 +84,14 @@ internal class ChatCompletionsStreamDecoder : StreamChunkDecoder {
         return DecodeResult(chunks)
     }
 
-    override fun onClosed(): List<StreamChunk> = finish()
+    override fun onClosed(): List<StreamChunk> {
+        // A relay may omit [DONE] after sending finish_reason, which is still a
+        // complete response. Without either marker, treat the stream as truncated.
+        if (!finished && finishReason.isNullOrBlank()) {
+            throw EOFException("Chat stream closed before [DONE] or finish_reason")
+        }
+        return finish()
+    }
 
     private fun finish(): List<StreamChunk> {
         if (finished) return emptyList()
