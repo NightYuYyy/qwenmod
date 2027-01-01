@@ -44,6 +44,8 @@ data class McpOAuthState(
 ) {
     val isAuthorized: Boolean get() = !accessToken.isNullOrBlank()
 
+    internal fun needsAuthorization(now: Long): Boolean = enabled && (!isAuthorized || expiresAt in 1L..now)
+
     // 脱敏 toString，避免 client_secret / token 随 config 打印到日志
     override fun toString(): String =
         "McpOAuthState(enabled=$enabled, clientId=$clientId, clientSecret=${clientSecret.masked()}, " +

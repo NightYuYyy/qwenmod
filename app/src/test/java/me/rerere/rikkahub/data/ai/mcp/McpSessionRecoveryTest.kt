@@ -130,6 +130,53 @@ class McpSessionRecoveryTest {
     }
 
     @Test
+    fun `widget does not send a tool call when OAuth refresh leaves an expired token`() = runBlocking {
+        val server = start(FakeMcpServer("demo", oauth = expiredOAuth, readOnly = true)).single()
+        awaitStatus(server) { it == McpStatus.Connected }
+        val result = runCatching {
+            registry.callTool(server.id, server.toolName, JsonObject(emptyMap()), requireReadOnly = true)
+        }
+        assertEquals(0, server.toolCalls.value)
+        assertTrue(result.exceptionOrNull() is McpAuthorizationRequiredException)
+
+        authorizationMetadata = ::newToken
+        registry.callTool(server.id, server.toolName, JsonObject(emptyMap()), requireReadOnly = true)
+        assertEquals(1, server.toolCalls.value)
+        assertEquals("new", store.settingsFlow.value.mcpServers.single().commonOptions.oauth?.accessToken)
+    }
+
+    @Test
+    fun `widget rechecks live permissions and authorization after reconnect`() = runBlocking {
+        val server = start(FakeMcpServer("demo", FakeMcpServer.Mode.REFUSE, readOnly = true)).single()
+        awaitFailure(server)
+        server.mode = FakeMcpServer.Mode.UP
+        registry.recoverDisconnected(listOf(server.id))
+        assertConnectedTo(server)
+        suspend fun call() = registry.callTool(
+            server.id,
+            server.toolName,
+            JsonObject(emptyMap()),
+            requireReadOnly = true
+        )
+        call()
+        assertEquals(1, server.toolCalls.value)
+
+        for (status in listOf(McpStatus.Authorizing, McpStatus.NeedsAuthorization)) {
+            statusStore.update(server.id, status)
+            assertTrue(runCatching { call() }.exceptionOrNull() is McpAuthorizationRequiredException)
+        }
+        statusStore.update(server.id, McpStatus.Connected)
+        val tool = catalog.getTools(server.id).single()
+        catalog.updatePreference(server.id, tool.copy(needsApproval = true))
+        assertTrue(runCatching { call() }.isFailure)
+        catalog.updatePreference(server.id, tool)
+        server.readOnly = false
+        registry.syncAll()
+        assertTrue(runCatching { call() }.isFailure)
+        assertEquals(1, server.toolCalls.value)
+    }
+
+    @Test
     fun `server unreachable at startup recovers on a later turn`() = runBlocking {
         val server = start(FakeMcpServer("demo", FakeMcpServer.Mode.REFUSE)).single()
         awaitFailure(server)
@@ -1023,13 +1070,14 @@ class McpSessionRecoveryTest {
     }
 }
 
-/** 只实现连接和列出工具所需的方法；[mode] 对之后收到的请求生效 */
+/** 模拟连接、列出工具和工具调用；[mode] 对之后收到的请求生效 */
 private class FakeMcpServer(
     name: String,
     @Volatile var mode: Mode = Mode.UP,
     val id: Uuid = Uuid.random(),
     oauth: McpOAuthState? = null,
     val toolName: String = "search",
+    @Volatile var readOnly: Boolean = false,
 ) {
     enum class Mode { UP, REFUSE, HANG, HANG_INITIALIZE, HANG_LIST }
 
@@ -1049,6 +1097,7 @@ private class FakeMcpServer(
     /** 收到的握手和拉取工具列表请求数，未应答的也算 */
     val initializeRequests = MutableStateFlow(0)
     val listRequests = MutableStateFlow(0)
+    val toolCalls = MutableStateFlow(0)
 
     /** 让挂起中和之后的请求正常应答 */
     fun release() {
@@ -1072,6 +1121,7 @@ private class FakeMcpServer(
         if (method == "server/discover") connectAttempts.update { it + 1 }
         if (method == "initialize") initializeRequests.update { it + 1 }
         if (method == "tools/list") listRequests.update { it + 1 }
+        if (method == "tools/call") toolCalls.update { it + 1 }
         while (
             mode == Mode.HANG ||
             (mode == Mode.HANG_INITIALIZE && method == "initialize") ||
@@ -1094,8 +1144,12 @@ private class FakeMcpServer(
                 """"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},""" +
                     """"serverInfo":{"name":"fake","version":"1"}}"""
 
-            "tools/list" ->
-                """"result":{"tools":[{"name":"$toolName","inputSchema":{"type":"object","properties":{}}}]}"""
+            "tools/list" -> {
+                val hint = if (readOnly) """"annotations":{"readOnlyHint":true},""" else ""
+                """"result":{"tools":[{"name":"$toolName",$hint"inputSchema":{"type":"object","properties":{}}}]}"""
+            }
+
+            "tools/call" -> """"result":{"content":[]}"""
 
             else -> """"error":{"code":-32601,"message":"Method not found"}"""
         }

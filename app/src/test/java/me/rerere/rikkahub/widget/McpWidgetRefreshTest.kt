@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.rerere.rikkahub.data.ai.mcp.McpAuthorizationRequiredException
 import me.rerere.rikkahub.data.ai.mcp.McpOAuthState
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
@@ -218,6 +219,22 @@ class McpWidgetRefreshTest {
         val failed = coordinator.refreshWidget(1, 5).snapshot
         assertEquals(McpWidgetErrorCode.OAUTH_NOT_AUTHORIZED.name, failed.errorCode)
         assertEquals(McpWidgetSnapshotStatus.STALE, failed.status)
+    }
+
+    @Test
+    fun `authorization lost during a call keeps the last snapshot until the next successful refresh`() = runTest {
+        bind(1)
+        val success = coordinator.refreshWidget(1, 1).snapshot
+        mcp.answer = { throw McpAuthorizationRequiredException() }
+        val stale = coordinator.refreshWidget(1, 2).snapshot
+        assertEquals(McpWidgetErrorCode.OAUTH_NOT_AUTHORIZED.name, stale.errorCode)
+        assertEquals(McpWidgetSnapshotStatus.STALE, stale.status)
+        assertEquals(success.render, stale.render)
+        assertEquals(success.lastSuccessAt, stale.lastSuccessAt)
+        mcp.answer = { response(3) }
+        val recovered = coordinator.refreshWidget(1, 3).snapshot
+        assertEquals("Value 3", recovered.render?.body)
+        assertNull(recovered.errorCode)
     }
 
     @Test

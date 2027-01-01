@@ -142,6 +142,7 @@ private sealed interface ConnectResult {
 }
 
 internal class McpClientUnavailableException(message: String) : IllegalStateException(message)
+internal class McpAuthorizationRequiredException : IllegalStateException("MCP authorization required")
 
 private class OutdatedConnectionException : Exception()
 
@@ -236,10 +237,18 @@ internal class McpSessionRegistry(
         if (requireReadOnly) {
             val latest = settingsStore.settingsFlow.value.mcpServers.singleOrNull { it.id == serverId }
             val tool = toolCatalog?.getTools(serverId)?.singleOrNull { it.name == toolName }
+            // A failed token refresh returns the old configuration. A live session alone is not authorization.
+            val status = statusStore.status.value[serverId]
+            if (status == McpStatus.NeedsAuthorization || status == McpStatus.Authorizing ||
+                latest?.commonOptions?.oauth?.needsAuthorization(System.currentTimeMillis()) == true
+            ) {
+                throw McpAuthorizationRequiredException()
+            }
             check(
                 tool != null && tool.enable && !tool.needsApproval && tool.readOnly &&
                     latest?.commonOptions?.enable == true && hasSameConnectionParameters(latest, config) &&
-                    session.isConnected && session.client === sdkClient && isRegistered(session)
+                    status == McpStatus.Connected && session.isConnected && session.client === sdkClient &&
+                    isRegistered(session)
             ) { "Read-only MCP tool is no longer available" }
         }
         Log.i(TAG, "Calling tool $toolName on $serverId (${config.commonOptions.name})")

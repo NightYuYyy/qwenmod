@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.mcp.McpAuthorizationRequiredException
 import me.rerere.rikkahub.data.ai.mcp.McpClientUnavailableException
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
@@ -112,9 +113,7 @@ class McpWidgetRefreshCoordinator internal constructor(
         val server = mcp.server(id) ?: return errorSnapshot(McpWidgetErrorCode.UNKNOWN_SERVER, "MCP server was removed")
         if (!server.commonOptions.enable) return errorSnapshot(McpWidgetErrorCode.SERVER_DISABLED, "MCP server is disabled")
         val oauth = server.commonOptions.oauth
-        if (oauth?.enabled == true && oauth.refreshToken.isNullOrBlank() &&
-            (!oauth.isAuthorized || oauth.expiresAt in 1L..now)
-        ) return authorizationError()
+        if (oauth?.needsAuthorization(now) == true && oauth.refreshToken.isNullOrBlank()) return authorizationError()
 
         // The active catalog is empty while disconnected. Recover before attempting a lookup.
         if (needsAuthorization(id)) return authorizationError()
@@ -147,7 +146,7 @@ class McpWidgetRefreshCoordinator internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (needsAuthorization(id)) return authorizationError()
+            if (e is McpAuthorizationRequiredException || needsAuthorization(id)) return authorizationError()
             if (e is McpClientUnavailableException || mcp.status(id) != McpStatus.Connected) return disconnected()
             throw e
         }
