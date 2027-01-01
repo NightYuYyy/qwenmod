@@ -64,8 +64,6 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.assistant.AssistantStageLatencyLogger
 import me.rerere.rikkahub.assistant.indicatesToolFailure
 import me.rerere.rikkahub.conversationIntent
-import me.rerere.rikkahub.utils.NotificationUtil
-import me.rerere.rikkahub.utils.sendNotification
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.ChatTurnContext
 import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
@@ -118,6 +116,8 @@ import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.utils.NotificationUtil
+import me.rerere.rikkahub.utils.sendNotification
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
 import me.rerere.tts.provider.TTSManager
@@ -295,7 +295,10 @@ internal suspend fun ConversationSession.tryRelativeAlarmTurn(
     clock: java.time.Clock = java.time.Clock.systemDefaultZone(),
     launcher: SystemClockLauncher,
 ): UIMessage? {
-    if (hasToolOverride || !queued.answer || queued.isEditing || queued.queueHint == QueueHint.STEER_FALLBACK) return null
+    if (hasToolOverride || !queued.answer || queued.isEditing ||
+        queued.queueHint == QueueHint.STEER_FALLBACK) {
+        return null
+    }
     val text = (queued.parts.singleOrNull() as? UIMessagePart.Text)?.text ?: return null
     val command = RelativeAlarmFastPath.match(assistant, text) ?: return null
     val job = currentCoroutineContext().job
@@ -1154,7 +1157,7 @@ class ChatService(
                         }
                         val ack = UIMessage(
                             role = MessageRole.ASSISTANT,
-                            parts = listOf(UIMessagePart.Text("已为下一轮启用${targetLabel}，仅下一轮生效。")),
+                            parts = listOf(UIMessagePart.Text("已为下一轮启用$targetLabel，仅下一轮生效。")),
                         )
                         session.update { it.copy(messageNodes = it.messageNodes + ack.toMessageNode()) }
                         session.flush()
@@ -1199,18 +1202,30 @@ class ChatService(
                 val hasOverride = nextTurnTools.bind(conversationId, queued, parsedToolCommand?.command)
                 val localReply = if (notices.isEmpty() && resumeNotice == null) {
                     session.tryRelativeAlarmTurn(
-                        queued, assistant, hasToolOverride = hasOverride, launcher = systemClockLauncher(context),
+                        queued,
+                        assistant,
+                        hasToolOverride = hasOverride,
+                        launcher = systemClockLauncher(context),
                     )
-                } else null
+                } else {
+                    null
+                }
                 val result = when {
                     !queued.answer -> null
                     localReply == null -> runTurn(session)
                     else -> {
-                        val sender = assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
+                        val sender = assistant.name.ifEmpty {
+                            context.getString(
+                                R.string.assistant_page_default_assistant
+                            )
+                        }
                         appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(conversationId, localReply, sender))
                         appEventBus.emit(
                             AppEvent.ChatGenerationEnded(
-                                conversationId, sender, localReply.toText().take(50), AgentFinishReason.Completed,
+                                conversationId,
+                                sender,
+                                localReply.toText().take(50),
+                                AgentFinishReason.Completed,
                             )
                         )
                         TurnResult.Finished(AgentFinishReason.Completed)
@@ -1446,7 +1461,9 @@ class ChatService(
             else -> ToolApprovalState.Denied(reason)
         }
         session.launchToolApproval(
-            toolCallId, decision, _generationDoneFlow,
+            toolCallId,
+            decision,
+            _generationDoneFlow,
             hideFromFloatingOverlay = fromVoiceOverlay,
             createJob = { keepAlive, block -> launchGenerationJob(conversationId, keepAlive, block = block) },
             initialize = { ensureInitialized(session) },
@@ -1498,8 +1515,11 @@ class ChatService(
 
             val input = session.assistantInputFor(target.history)
             val turn = requestFactory.createContext(
-                settings, conversation, isVoiceTurn = input?.spokenVoice == true,
-                history = target.history, allowShortText = input == null,
+                settings,
+                conversation,
+                isVoiceTurn = input?.spokenVoice == true,
+                history = target.history,
+                allowShortText = input == null,
             )
             turn.trace = session.assistantTurn?.let { AssistantStageLatencyLogger.shared.find(it.id) }
             senderName = if (turn.assistant.useAssistantAvatar) {
@@ -2081,7 +2101,9 @@ class ChatService(
         // 必须和对话用同一个模型、同一套请求组装，才能命中提示词缓存
         val turn = activeTurn ?: session.assistantInputFor(conversation.currentMessages).let { input ->
             requestFactory.createContext(
-                settingsStore.awaitLoaded(), conversation, isVoiceTurn = input?.spokenVoice == true,
+                settingsStore.awaitLoaded(),
+                conversation,
+                isVoiceTurn = input?.spokenVoice == true,
                 allowShortText = input == null,
             )
         }

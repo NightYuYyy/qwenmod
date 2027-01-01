@@ -42,6 +42,7 @@ internal fun AssistantOverlayCoordinator.isHostedInAssistantOverlay(conversation
 // Live Update 通知节流间隔：流式输出每个chunk都会触发一次更新，
 // notify() 是 binder IPC 且系统本身会对高频更新限流，必须在应用侧节流
 private const val LIVE_UPDATE_NOTIFICATION_THROTTLE_MS = 1000L
+
 // 生成结束后，“完成”状态在 Live Update / 流体云上多保留 5 秒再收起
 internal const val LIVE_UPDATE_COMPLETED_HOLD_MS = 5000L
 internal const val LIVE_UPDATE_EXTRA_COMPLETED = "me.rerere.rikkahub.live_update_completed"
@@ -151,10 +152,12 @@ class ChatNotificationManager(
 ) {
     private val isForeground = MutableStateFlow(false)
     private val notifications = ChatNotificationOwners(context::cancelNotification)
+
     // Serialize每个非挂起的发布/归属变更，以及完成态 5 秒保留的到期清理。
     private val delivery = Dispatchers.Default.limitedParallelism(1)
     private var liveUpdateHoldJob: Job? = null
     private var heldConversationId: Uuid? = null
+
     // 只有产生过 ChatGenerationUpdate 的会话在这里；和前台服务快照一起判断是否还有别的生成
     private val activeConversations = mutableSetOf<Uuid>()
 
