@@ -55,18 +55,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.res.stringResource
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.MessageQuote
-import me.rerere.ai.ui.isVisibleIn
+import me.rerere.ai.ui.visibleContext
+import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -342,6 +340,12 @@ private fun ChatListNormal(
         // 工作区等配置在会话开始后以会话上固定的为准
         settings.getAssistantById(conversation.assistantId)?.withConversation(conversation)
     }
+    val contextLimit = assistant?.contextMessageLimit
+    val quoteSourceIds = remember(conversation.messageNodes, contextLimit) {
+        if (contextLimit == null) emptySet() else {
+            conversation.currentMessages.visibleContext(contextLimit).mapTo(hashSetOf()) { it.id }
+        }
+    }
     val modelById = remember(settings.providers) {
         settings.providers
             .flatMap { it.models }
@@ -500,18 +504,7 @@ private fun ChatListNormal(
                             onQuote = onQuote,
                             onQuoteClick = onQuoteClick,
                             lastMessage = index == lastMessageIndex,
-                            quoteEnabled = node.currentMessage.role != me.rerere.ai.core.MessageRole.ASSISTANT ||
-                                (assistant != null && MessageQuote(node.currentMessage.id, quotedText = "").isVisibleIn(
-                                    conversation.currentMessages,
-                                    assistant.contextMessageLimit,
-                                )),
-                            quoteDisabledReason = if (
-                                node.currentMessage.role == me.rerere.ai.core.MessageRole.ASSISTANT &&
-                                (assistant == null || !MessageQuote(node.currentMessage.id, quotedText = "").isVisibleIn(
-                                    conversation.currentMessages,
-                                    assistant.contextMessageLimit,
-                                ))
-                            ) stringResource(R.string.chat_quote_unavailable_context) else null,
+                            quoteEnabled = node.currentMessage.id in quoteSourceIds,
                         )
                     }
                     if (onContinueDraft != null && !loading && !selectionState.selecting &&

@@ -242,11 +242,7 @@ class MessageAdmissionTest {
             queuedMessageAction(text, InputPhase.Compressing),
         )
         assertEquals(
-            QueueActionAvailability(
-                QueueActionKind.SEND_NOW,
-                enabled = false,
-                block = QueueActionBlock.TERMINAL_COMMITTING
-            ),
+            QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = false, block = QueueActionBlock.TERMINAL_COMMITTING),
             queuedMessageAction(text, InputPhase.TerminalCommitting),
         )
         for (phase in listOf(InputPhase.Streaming, InputPhase.ToolExecuting, InputPhase.AwaitingApproval)) {

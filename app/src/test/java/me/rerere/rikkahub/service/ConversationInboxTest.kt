@@ -276,10 +276,7 @@ class ConversationInboxTest {
         inbox.pause()
 
         assertEquals(InboxTurn.Notices, inbox.takeNext())
-        assertEquals(
-            listOf("queued question"),
-            inbox.state.value.messages.map { (it.parts.single() as me.rerere.ai.ui.UIMessagePart.Text).text }
-        )
+        assertEquals(listOf("queued question"), inbox.state.value.messages.map { (it.parts.single() as me.rerere.ai.ui.UIMessagePart.Text).text })
         assertEquals(listOf(notice("wake up")), inbox.takeNotices())
         // 普通通知在暂停时仍然被挡住
         inbox.post("shell-1", notice("shell done"))

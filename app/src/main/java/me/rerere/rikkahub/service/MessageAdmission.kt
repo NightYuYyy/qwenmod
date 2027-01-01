@@ -181,13 +181,7 @@ internal fun decideInputAdmission(
 
 /** 排队消息的「立即发送 / 改为插话」按钮可用性；实际执行时服务端仍会按同一套相位重新判定。 */
 internal fun queuedMessageAction(message: QueuedMessage, phase: InputPhase): QueueActionAvailability {
-    if (message.isEditing) {
-        return QueueActionAvailability(
-            QueueActionKind.SEND_NOW,
-            enabled = false,
-            block = QueueActionBlock.EDITING
-        )
-    }
+    if (message.isEditing) return QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = false, block = QueueActionBlock.EDITING)
     val steerablePhase = phase == InputPhase.Streaming ||
         phase == InputPhase.ToolExecuting ||
         phase == InputPhase.AwaitingApproval
@@ -197,11 +191,7 @@ internal fun queuedMessageAction(message: QueuedMessage, phase: InputPhase): Que
                 QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = false, block = QueueActionBlock.COMPRESSING)
 
             InputPhase.TerminalCommitting ->
-                QueueActionAvailability(
-                    QueueActionKind.SEND_NOW,
-                    enabled = false,
-                    block = QueueActionBlock.TERMINAL_COMMITTING
-                )
+                QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = false, block = QueueActionBlock.TERMINAL_COMMITTING)
 
             else -> QueueActionAvailability(QueueActionKind.SEND_NOW, enabled = true)
         }

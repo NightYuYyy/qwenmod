@@ -162,7 +162,6 @@ fun ChatMessage(
     onQuote: ((MessageQuote) -> Unit)? = null,
     onQuoteClick: (Uuid) -> Unit = {},
     quoteEnabled: Boolean = true,
-    quoteDisabledReason: String? = null,
 ) {
     val message = node.messages[node.selectIndex]
     if (message.isContextCheckpoint) {
@@ -192,6 +191,7 @@ fun ChatMessage(
         return
     }
     val settings = LocalSettings.current.displaySetting
+    val quoteDisabledReason = if (quoteEnabled) null else stringResource(R.string.chat_quote_unavailable_context)
     val quoteActionState = messageQuoteActionState(
         role = message.role,
         showAssistantBubble = settings.showAssistantBubble,

@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.uuid.Uuid
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Notification01
@@ -50,7 +51,6 @@ import me.rerere.rikkahub.service.queuedMessageAction
 import me.rerere.rikkahub.ui.components.message.MessageQuoteBlock
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import org.koin.compose.koinInject
-import kotlin.uuid.Uuid
 
 @Composable
 internal fun MessageQueuePanel(
