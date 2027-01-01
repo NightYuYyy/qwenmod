@@ -4,6 +4,7 @@ import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.CHAT_LIVE_UPDATE_NOTIFICATION_CHANNEL_ID
@@ -20,6 +21,35 @@ import kotlin.concurrent.thread
 import kotlin.uuid.Uuid
 
 class ChatNotificationManagerTest {
+    private fun completion(id: Uuid) =
+        AppEvent.ChatGenerationEnded(id, "assistant", "done", AgentFinishReason.Completed)
+
+    @Test
+    fun previewAloneCannotSilenceApprovalFailedOrIncompleteTurns() {
+        val coordinator = AssistantOverlayCoordinator()
+        val id = Uuid.random()
+        coordinator.onVoiceSessionShown(Any(), id)
+        coordinator.onConversationAudibilityChanged(id, true)
+        val revision = coordinator.notificationPresence.value.revision
+        val owners = ChatNotificationOwners { }
+        val preview = AppEvent.ChatGenerationEnded(id, "assistant", "partial")
+        val reasons = listOf(
+            null,
+            AgentFinishReason.AwaitingApproval(setOf("tool")),
+            AgentFinishReason.StepLimitReached,
+            AgentFinishReason.Paused,
+        )
+        for (reason in reasons) {
+            val event = preview.copy(finishReason = reason)
+            var result: NotificationSilence? = null
+            owners.postCompletedGuarded(event, coordinator, revision, screenVisible = true) {
+                result = it
+                true
+            }
+            assertEquals("finishReason=$reason", NotificationSilence.LOUD, result)
+        }
+    }
+
     @Test
     fun silentCompletionChannelIsSeparateLowImportanceAndQuiet() {
         val channel = silentCompletionChannel("Silent replies")
@@ -69,7 +99,7 @@ class ChatNotificationManagerTest {
         val other = Uuid.random()
         fun checkEvents(id: Uuid, suppressed: Boolean) {
             val update = AppEvent.ChatGenerationUpdate(id, UIMessage.assistant("partial"), "assistant")
-            val ended = AppEvent.ChatGenerationEnded(id, "assistant", "done")
+            val ended = completion(id)
             assertEquals(suppressed, coordinator.isHostedInAssistantOverlay(update.conversationId))
             assertEquals(suppressed, coordinator.isHostedInAssistantOverlay(ended.conversationId))
         }
@@ -125,7 +155,7 @@ class ChatNotificationManagerTest {
         backgroundScope.launch { notifications.observeBindings(coordinator) }
         coordinator.onVoiceSessionShown(token, conversation)
         val revision = coordinator.notificationPresence.value.revision
-        notifications.postCompletedGuarded(conversation, coordinator, revision, screenVisible = true) {
+        notifications.postCompletedGuarded(completion(conversation), coordinator, revision, screenVisible = true) {
             assertEquals(NotificationSilence.SILENT, it)
             true
         }
@@ -147,7 +177,7 @@ class ChatNotificationManagerTest {
         val posted = mutableListOf<NotificationSilence>()
         fun post() {
             val revision = coordinator.notificationPresence.value.revision
-            owners.postCompletedGuarded(conversation, coordinator, revision, screenVisible = false) {
+            owners.postCompletedGuarded(completion(conversation), coordinator, revision, screenVisible = false) {
                 posted += it
                 true
             }
@@ -171,7 +201,7 @@ class ChatNotificationManagerTest {
         val owners = ChatNotificationOwners { }
         val delivery = launch {
             delay(LIVE_UPDATE_COMPLETED_HOLD_MS)
-            owners.postCompletedGuarded(conversation, coordinator, revision, screenVisible = true) {
+            owners.postCompletedGuarded(completion(conversation), coordinator, revision, screenVisible = true) {
                 posted += it
                 true
             }
@@ -200,7 +230,7 @@ class ChatNotificationManagerTest {
         val observedRevision = coordinator.notificationPresence.value.revision
         val owners = ChatNotificationOwners { }
         val completion = thread(start = true) {
-            owners.postCompletedGuarded(conversation, coordinator, observedRevision, screenVisible = true) {
+            owners.postCompletedGuarded(completion(conversation), coordinator, observedRevision, screenVisible = true) {
                 entered.countDown()
                 release.await(5, TimeUnit.SECONDS)
                 completionSawCurrentPresence.set(it == NotificationSilence.SILENT)
@@ -226,7 +256,7 @@ class ChatNotificationManagerTest {
         assertEquals(null, coordinator.currentPresenceFor(conversation))
 
         var staleCompletion: NotificationSilence? = null
-        owners.postCompletedGuarded(conversation, coordinator, observedRevision, screenVisible = true) {
+        owners.postCompletedGuarded(completion(conversation), coordinator, observedRevision, screenVisible = true) {
             staleCompletion = it
             true
         }

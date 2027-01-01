@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import me.rerere.ai.agent.AgentFinishReason
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID
@@ -80,27 +81,29 @@ internal class ChatNotificationOwners(private val cancel: (Int) -> Unit) {
 
     /** Check the observed route and post under one lock so a concurrent rebind cannot change the decision. */
     fun postCompletedGuarded(
-        conversationId: Uuid,
+        event: AppEvent.ChatGenerationEnded,
         coordinator: AssistantOverlayCoordinator,
         observedRevision: Long,
         screenVisible: Boolean,
         post: (NotificationSilence) -> Boolean,
     ) {
+        val kind = when (event.finishReason) {
+            AgentFinishReason.Completed -> NotificationKind.COMPLETION
+            is AgentFinishReason.AwaitingApproval -> NotificationKind.APPROVAL
+            else -> NotificationKind.ERROR
+        }
         coordinator.withNotificationPresenceLock {
-            val snapshot = coordinator.currentPresenceFor(conversationId, observedRevision)
-            val silence = if (snapshot == null) {
-                NotificationSilence.NORMAL
-            } else {
-                // A locked or sleeping display cannot prove a visual route. TTS is independent.
-                val presence = if (screenVisible) snapshot else snapshot.copy(visible = false)
-                NotificationSilencePolicy(
-                    kind = NotificationKind.COMPLETION,
-                    presence = presence.toPolicyPresence(),
-                    systemAudible = presence.systemAudible,
-                    sameConversation = presence.conversationId == conversationId,
-                )
-            }
-            postCompleted(conversationId, silent = silence == NotificationSilence.SILENT) { post(silence) }
+            val snapshot = coordinator.currentPresenceFor(event.conversationId, observedRevision)
+                ?: NotificationPresenceSnapshot.Empty
+            // A locked or sleeping display cannot prove a visual route. TTS is independent.
+            val presence = if (screenVisible) snapshot else snapshot.copy(visible = false)
+            val silence = NotificationSilencePolicy(
+                kind = kind,
+                presence = presence.toPolicyPresence(),
+                systemAudible = presence.systemAudible,
+                sameConversation = presence.conversationId == event.conversationId,
+            )
+            postCompleted(event.conversationId, silent = silence == NotificationSilence.SILENT) { post(silence) }
         }
     }
 
@@ -317,7 +320,7 @@ class ChatNotificationManager(
                 context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
         }.getOrDefault(false)
         notifications.postCompletedGuarded(
-            event.conversationId,
+            event,
             overlayCoordinator,
             observedRevision,
             screenVisible,

@@ -1208,7 +1208,11 @@ class ChatService(
                     else -> {
                         val sender = assistant.name.ifEmpty { context.getString(R.string.assistant_page_default_assistant) }
                         appEventBus.tryEmit(AppEvent.ChatGenerationUpdate(conversationId, localReply, sender))
-                        appEventBus.emit(AppEvent.ChatGenerationEnded(conversationId, sender, localReply.toText().take(50)))
+                        appEventBus.emit(
+                            AppEvent.ChatGenerationEnded(
+                                conversationId, sender, localReply.toText().take(50), AgentFinishReason.Completed,
+                            )
+                        )
                         TurnResult.Finished(AgentFinishReason.Completed)
                     }
                 }
@@ -1506,6 +1510,7 @@ class ChatService(
             warnIfToolsUnavailable(turn, conversationId)
 
             var finishReason: AgentFinishReason? = null
+            var notificationReason: AgentFinishReason? = null
             // 上一段是压缩后新开的；摘要加系统提示词本身就超过阈值时再压也没用，这一轮不再压缩
             var afterCompression = false
             var compressionUseless = false
@@ -1674,6 +1679,8 @@ class ChatService(
                         session.processingStatus.value = null
                     }
                 }
+                // Only a normally returned turn may authorize a silent completion in finally.
+                notificationReason = finishReason
             } finally {
                 withContext(NonCancellable) {
                     session.pendingMorningCompanion = false
@@ -1696,6 +1703,7 @@ class ChatService(
                             senderName = senderName,
                             contentPreview = finished.currentMessages.lastOrNull()
                                 ?.toText()?.take(50)?.trim() ?: "",
+                            finishReason = notificationReason,
                         )
                     )
                 }
